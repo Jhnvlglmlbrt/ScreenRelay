@@ -1,0 +1,36 @@
+name: Verify LIVE pixels on Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/preview.yml'
+      - 'tools/preview-test.cpp'
+      - 'video.cpp'
+      - 'video.hpp'
+      - 'videoarea.hpp'
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Locate Visual Studio
+        shell: pwsh
+        run: |
+          $where = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $install = & $where -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$install) { throw 'MSVC was not found' }
+          "VSROOT=$install" >> $env:GITHUB_ENV
+      - name: Compile the video test with the Windows SDK
+        shell: cmd
+        run: |
+          call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat"
+          cl /std:c++17 /EHsc /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /D_WIN32_WINNT=0x0A00 tools\preview-test.cpp video.cpp /Fe:preview.exe /link d3d11.lib dxgi.lib d2d1.lib user32.lib gdi32.lib ole32.lib
+      - name: Verify the crop, blackout and resume on a test window
+        shell: cmd
+        run: preview.exe

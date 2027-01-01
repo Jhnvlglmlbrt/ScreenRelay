@@ -1,12 +1,12 @@
 # ScreenRelay
 
-Share your entire second display in Discord while your friends hear just **one Chrome tab**. Watch a movie on a TV, keep playing a game on your main screen, and listen to both through your headphones.
+Share your second display in Discord with audio from **one Chrome tab** or **one game**. Switch between them while the same LIVE window stays open. Keep listening through your headphones.
 
 **Windows 11 x64** · **Portable EXE** · **No virtual audio driver** · **No administrator access**
 
 **[Download ScreenRelay.exe](https://github.com/Jhnvlglmlbrt/ScreenRelay/releases/latest/download/ScreenRelay.exe)** · [Release notes and checksum](https://github.com/Jhnvlglmlbrt/ScreenRelay/releases/latest)
 
-[Setup](#first-time-setup) · [Start a stream](#start-a-stream) · [Troubleshooting](#troubleshooting) · [Build from source](#build-from-source)
+[Setup](#first-time-setup) · [Start a stream](#start-a-stream) · [Movie and Game](#movie-and-game) · [Video settings](#video-settings) · [Troubleshooting](#troubleshooting) · [Build from source](#build-from-source)
 
 > In Discord, share the **ScreenRelay LIVE** application with sound enabled. Sharing a monitor directly bypasses ScreenRelay’s audio filter.
 
@@ -19,7 +19,7 @@ Share your entire second display in Discord while your friends hear just **one C
 | Other Chrome tabs, Spotify, games or Discord call audio | Yes, if playing | No |
 | Your microphone | Depends on your mic settings | Controlled separately by Discord |
 
-Everyone sees the **whole selected display**, including other windows and notifications. Only audio is filtered. Covering the movie with another window does not mute the selected tab.
+By default, viewers see the **whole selected display**, including other windows and notifications. Use **Video…** before starting LIVE to share a smaller area. Covering the movie with another window does not mute the selected tab.
 
 ## First-time setup
 
@@ -52,7 +52,7 @@ ScreenRelay plays a second copy of the selected sound so Discord can capture it 
 
 *ScreenRelay shows the local installation path before you connect. The screenshot uses a placeholder for your Windows profile.*
 
-**Already have the extension?** Close the old ScreenRelay app, open the new EXE and use **Extension… → Connect**. In `chrome://extensions`, click **Reload** on the existing extension card. Your movie can stay open.
+**Upgrading from the [original release](https://github.com/Jhnvlglmlbrt/ScreenRelay/releases/tag/portable)?** Close the old ScreenRelay app, open the new EXE and use **Extension… → Connect**. In `chrome://extensions`, click **Reload** on the existing extension card. Your movie can stay open. Reloading the extension enables detailed reasons when tab audio pauses.
 
 ## Start a stream
 
@@ -64,21 +64,53 @@ ScreenRelay plays a second copy of the selected sound so Discord can capture it 
 
 You can change videos in the same tab. Keep the tab active in its own window, with **more than half of the window** on the shared display. Using another app on the main monitor is fine. Switching tabs in the movie window, minimizing Chrome or moving it away pauses stream audio. Moving it back and activating the selected tab resumes transmission. There can be a short delay.
 
-**Quick start** remembers the secondary display and spare output. Leave **Open LIVE automatically next time** checked to skip setup. Hold **Shift** when launching to open Settings instead. You still choose the tab and start sharing in Discord yourself.
+**Quick start** remembers the secondary display, spare output and video settings when you start in Movie mode. Leave **Open LIVE automatically next time** checked to skip setup. Hold **Shift** when launching to open Settings instead. You still choose the tab and start sharing in Discord yourself.
 
 | Shortcut | Action |
 | --- | --- |
 | **Ctrl + Shift + Y** in Chrome | Select this tab, switch to another tab or release the selected tab |
+| **Ctrl + Shift + F7** | Switch to Movie and use the selected Chrome tab |
+| **Ctrl + Shift + F8** | Switch to Game and use the saved game EXE |
 | **Ctrl + Shift + F9** | Mute or unmute stream audio |
 | **Ctrl + Shift + F10** | Move LIVE to the tray or restore it |
 
-Click the tray icon to restore LIVE. Right-click for **Settings**, audio controls, **Move off-screen**, **Stop sharing** and **Exit ScreenRelay**. End your Discord stream when you finish.
+Click the tray icon to restore LIVE. Right-click for presets, **Why no audio?**, **Scan now**, **Settings**, audio controls, **Move off-screen**, **Stop sharing** and **Exit ScreenRelay**. If another app owns a shortcut, use these controls instead. End your Discord stream when you finish.
+
+## Movie and Game
+
+Both presets keep the same display, video area, spare output and LIVE window. Leave Discord sharing that window. Switching audio sources can cause a brief silence. The mute button stays in effect across both presets.
+
+- **Movie** selects **One Chrome tab**. Press **Ctrl + Shift + Y** on your tab once. While you are in Game mode the extension pauses transmission. If the tab is still connected, Movie reuses it. If Chrome closed the connection, select the tab again.
+- **Game** selects **Game only**. Move the game to the shared display. Click **Choose game…** and select its executable from the windows there. Before starting LIVE, you can also type a single EXE name. The app remembers that name for the next switch. If you have not selected a game yet, Game stays silent until you choose one.
+
+![Game preset showing the executable field and Choose game button](docs/images/game.png)
+
+ScreenRelay uses the EXE filename and the window location to find the game. It mutes a missing or minimized game, conflicting instances and process trees with unrelated helpers. If the game launches a separate overlay or helper, Game may stay silent. A different program with the same filename can match the saved name. Verify the selected EXE before sharing.
+
+## Video settings
+
+Open **Video…** before starting LIVE. For a running stream, stop LIVE before changing the video area.
+
+![Video settings with frame rate, size limit, mouse pointer, taskbar and rectangle controls](docs/images/video.png)
+
+- **Frame rate target** offers 15, 30 and 60 FPS. **Initial LIVE size limit** offers 720p, 1080p and 1440p. The source and available desktop space limit the initial size. Discord controls the transmitted quality.
+- Clear **Show mouse pointer** to omit the system pointer. This can increase CPU use. A cursor drawn by a game remains part of its image.
+- **Exclude taskbar area** uses the Windows work area. Auto-hidden taskbars, overlays and notifications may still appear.
+- Enable **Share only a rectangle** to enter a region in physical pixels from the top left of the selected display. For the center of a 1920 × 1080 display, try left 320, top 180, width 1280 and height 720. Check LIVE before sharing. Only the picture is cropped. Audio still follows the selected display.
+
+## If the TV disconnects
+
+With two extended displays, a secondary TV and a separate audio output, ScreenRelay tries to keep LIVE open with a black picture and silent audio. It waits for the original Windows display path and audio device ID, checks the layout twice and tests the output before resuming. Use **Scan now** in Settings or the tray to check again.
+
+If Windows assigns a different device ID, changes the TV to the primary display or makes the spare output the default, restore the original setup or stop LIVE and select the devices yourself. A cropped picture requires the original resolution to resume automatically. If Windows moved your movie window to the main display, move it back to the TV. If Discord ended screen sharing, select LIVE again.
 
 ## Check audio isolation
 
 Mute your Discord microphone for a quick test with a friend. Play a game on the main display with the movie paused. Your friend should hear silence. Resume the movie, then move its window off the TV. Your friend should hear the film and then silence again. The meter shows ScreenRelay’s signal. Only a listener can confirm the final Discord stream.
 
 ## Troubleshooting
+
+Click **Why no audio?** in Settings or the tray for the current reason. ScreenRelay checks the selected source and recent audio activity. Only your listeners can verify the sound received through Discord.
 
 | Symptom | What to check |
 | --- | --- |
@@ -88,7 +120,7 @@ Mute your Discord microphone for a quick test with a friend. Play a game on the 
 | Friends hear other apps | Stop sharing. Check the Discord source, the **One Chrome tab** mode and your microphone. |
 | Picture freezes in the tray | Restore LIVE. Try **Move off-screen** in the tray menu, or keep LIVE open behind another app on the main display. |
 | Black video | Some protected media blocks capture. Try a regular, unprotected video to test the setup. |
-| Display or audio hardware changed | Stop capture, click **Refresh** and select the correct devices again. |
+| Display or audio hardware changed | Try **Scan now**. If the original devices cannot be matched, stop capture, click **Refresh** and reselect them. |
 
 ## Other audio modes
 
@@ -99,7 +131,7 @@ Mute your Discord microphone for a quick test with a friend. Play a game on the 
 
 ScreenRelay mirrors the display locally. Discord sends the stream to your call. ScreenRelay does not record audio or video to disk. In tab mode, the extension uses Chrome tab capture and a local native messaging connection. Losing that connection silences the tab stream. There is no system audio fallback.
 
-Connecting Chrome extracts the extension and a native host manifest under `%LOCALAPPDATA%\ScreenRelay`. Windows stores the host registration under `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.screenrelay.tab` and quick-start settings under `HKCU\Software\ScreenRelay`. Moving the EXE may require connecting again.
+Connecting Chrome extracts the extension and a native host manifest under `%LOCALAPPDATA%\ScreenRelay`. Windows stores the host registration under `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.screenrelay.tab` and quick-start settings and the game filename under `HKCU\Software\ScreenRelay`. Moving the EXE may require connecting again.
 
 To uninstall, stop capture, choose **Extension… → Disconnect**, remove the extension from Chrome, exit ScreenRelay and delete the EXE. You can then remove the extracted files. If you used **TV Chrome**, back up anything you want to keep from its separate `ChromeTV` profile first.
 
@@ -111,4 +143,5 @@ The desktop app uses C++17 and Win32. The Chrome extension uses JavaScript and M
 - **Linux** — Run `./build.sh` with Zig 0.13.0. Set `ZIG` and `OUT` to override the compiler path and output folder.
 - **Output** — `build/ScreenRelay.exe`.
 - **Tests** — Run `./check.sh` on Linux with g++ and Node.js 20+. The suite uses Windows and Chrome API mocks. Check a real Discord call separately.
-- **Documentation** — On a clean Windows profile, run `build.cmd docs`, then `./tools/capture.ps1 -Exe ./build/docs/ScreenRelay.exe -OutputDir ./docs/images` in PowerShell. This separate build uses sample hardware and allows window screenshots. Distribute only the regular build.
+- **Windows video test** — The [preview workflow](.github/workflows/preview.yml) builds a small Win32 test with MSVC. It checks a cropped color sample, black frames in standby and a new color after resuming on the same window. It does not record the desktop.
+- **Documentation** — On a clean Windows profile, run `build.cmd docs`, then `./tools/capture.ps1 -Exe ./build/docs/ScreenRelay.exe -OutputDir ./docs/images` in PowerShell. This separate build uses sample hardware, allows window screenshots and checks the preset buttons and dialogs. Distribute only the regular build.
