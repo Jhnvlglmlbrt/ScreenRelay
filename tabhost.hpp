@@ -8,6 +8,9 @@ enum class Action { Hello, Poll, Mute, Pcm, End };
 struct Request {
     Action action;
     std::int16_t samples[1764]; // 882 stereo frames at 44.1 kHz.
+    // Local constants populated by parse(). No pointers cross processes.
+    const wchar_t* reason = L"";
+    bool captureError = false;
 };
 
 // Called before the singleton check. Only a normal GUI launch returns -1.

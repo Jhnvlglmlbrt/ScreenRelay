@@ -3,19 +3,26 @@
 #include "tabsession.hpp"
 using namespace tabhost;
 std::string pcm;
+std::vector<std::wstring> reasons;
 int SendMessageTimeoutW(HWND,UINT message,WPARAM sender,LPARAM data,UINT flags,UINT timeout,DWORD_PTR* reply) {
     assert(message==WM_COPYDATA && sender==555 && flags && timeout);
     if(needTimeout) return 0;
     Request r{};
     selfPid=600;assert(parse(sender,data,r)); selfPid=555;
     actions.push_back(static_cast<int>(r.action));
+    const auto size = reinterpret_cast<const COPYDATASTRUCT*>(data)->cbData;
+    assert(size==(r.action==Action::Pcm?3532u:*r.reason?8u:4u));
+    if(r.action!=Action::Mute)assert(!*r.reason && !r.captureError);
     switch(r.action){
         case Action::Pcm:
             assert(std::memcmp(r.samples,pcm.data(),pcm.size())==0);
             *reply=2;break;
         case Action::Hello:*reply=1;break;
         case Action::Poll:*reply=2;break;
-        case Action::Mute:*reply=3;break;
+        case Action::Mute:
+            reasons.emplace_back(r.reason);
+            assert(r.captureError == (reasons.back().find(L"could not capture")!=std::wstring::npos));
+            *reply=3;break;
         case Action::End:*reply=0;break;
     }
     return 1;
@@ -26,7 +33,7 @@ std::string frame(std::string text){
 }
 std::string quoted(std::string text){return frame("\""+text+"\"");}
 static void reset(){
-    actions.clear();outpipe.clear();inpipe.clear();needTimeout=pipeBroken=false;
+    reasons.clear();actions.clear();outpipe.clear();inpipe.clear();needTimeout=pipeBroken=false;
     wrongSession=false;validOrigin=true;arguments=2;selfPid=555;guiPid=600;
 }
 int main(){
@@ -56,7 +63,27 @@ int main(){
     reset();arguments=3;inpipe=hello+poll+mute+sound+sound;
     assert(runIfHost()==0);assert(outpipe==primary+secondary+paused+secondary+secondary);
     assert(actions==std::vector<int>({0,1,2,3,3,4}));
-    for(auto invalid:{std::string(),std::string("END"),std::string("POLL "),std::string("HEllo"),std::string(4704,'!'),std::string(4704,'='),std::string(4704,'\0'),std::string(4703,'A')}){
+    assert(reasons==std::vector<std::wstring>({L""})); // Legacy MUTE and PCM format.
+    reset();inpipe=hello+hello+quoted("MUTE:MOVED")+poll+mute+sound;
+    assert(runIfHost()==0 && outpipe==primary+quoted("+SECONDARY")+paused+secondary+paused+secondary);
+    assert(actions==std::vector<int>({0,1,2,1,2,3,4})); // The probe is a poll to the GUI.
+    assert(reasons.size()==2 && reasons[0].find(L"half")!=std::wstring::npos && reasons[1].empty());
+    const struct { const char* token; const wchar_t* text; } cases[]={
+        {"MOVED",L"half"}, {"INACTIVE",L"Another tab"}, {"MINIMIZED",L"minimized"},
+        {"LOADING",L"loading"}, {"PAUSED",L"paused"}, {"LAYOUT",L"Extend mode"},
+        {"WINDOW",L"verify"}, {"CHECKING",L"Checking"}, {"DETACHED",L"moving"},
+        {"ERROR",L"could not capture"}
+    };
+    for (auto c:cases) {
+        reset();inpipe=hello+hello+quoted(std::string("MUTE:")+c.token)+mute;
+        assert(runIfHost()==0 && reasons.size()==2 && reasons[1].empty());
+        assert(reasons[0].find(c.text)!=std::wstring::npos);
+        assert(actions==std::vector<int>({0,1,2,2,4}));
+    }
+    for(auto invalid:{std::string(),std::string("END"),std::string("POLL "),std::string("HEllo"),
+        std::string("MUTE:"),std::string("MUTE:moved"),std::string("MUTE:ERROR "),
+        std::string("MUTE:LOADING\0foo",16),std::string("MUTE:https://private.invalid"),
+        std::string(4704,'!'),std::string(4704,'='),std::string(4704,'\0'),std::string(4703,'A')}){
         reset();inpipe=hello+quoted(invalid);assert(runIfHost()==3);
         assert(outpipe==primary+stop && actions==std::vector<int>({0,4}));
     }
@@ -75,5 +102,14 @@ int main(){
     packet.cbData=0;assert(!parse(600,data,res));packet.cbData=sizeof(Request);assert(!parse(600,data,res));
     r.action=Action::Pcm;packet.cbData=4;assert(!parse(600,data,res));
     r.action=static_cast<Action>(63);assert(!parse(600,data,res));
-    std::cout<<"Tab host framing, integrity and disconnect tests passed\n";
+    Wire w{Action::Mute,{1}};
+    packet.lpData=&w;packet.cbData=8;
+    assert(parse(600,data,res) && *res.reason && !res.captureError);
+    w.code=0;assert(!parse(600,data,res));
+    w.code=UINT32_MAX;assert(!parse(600,data,res));
+    w.code=1;w.action=Action::Poll;assert(!parse(600,data,res));
+    w.action=Action::Pcm;assert(!parse(600,data,res));
+    w.action=Action::Mute;packet.cbData=4;
+    assert(parse(600,data,res) && !*res.reason && !res.captureError);
+    std::cout<<"Tab host framing, fixed diagnostics, legacy compatibility and disconnect tests passed\n";
 }

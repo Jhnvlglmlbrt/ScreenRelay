@@ -19,3 +19,7 @@ node extension-tests.cjs
 "$tmp/parking"
 "$CXX" -std=c++17 -Wall -Wextra -pedantic -Itests-tray -I. -O2 tests-tray/test.cpp -o "$tmp/tray"
 "$tmp/tray"
+"$CXX" -std=c++17 -Wall -Wextra -pedantic -O2 session-tests.cpp -o "$tmp/session"
+"$tmp/session"
+"$CXX" -std=c++17 -Wall -Wextra -pedantic -O2 videoarea-tests.cpp -o "$tmp/area"
+"$tmp/area"

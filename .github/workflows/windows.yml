@@ -7,8 +7,14 @@ on:
     paths:
       - '.github/workflows/windows.yml'
       - 'tools/capture.ps1'
-      - 'main.cpp'
-      - 'chromesetup.cpp'
+      - '*.cpp'
+      - '*.hpp'
+      - 'app.rc'
+      - 'extension/**'
+      - 'extension-tests.cjs'
+      - 'tests-*/**'
+      - 'check.sh'
+      - 'build.cmd'
 
 permissions:
   contents: read
@@ -35,7 +41,7 @@ jobs:
       - name: Build with sample display names
         shell: cmd
         run: build.cmd docs
-      - name: Capture the Settings and Chrome dialogs
+      - name: Check the presets and capture the English dialogs
         shell: pwsh
         run: ./tools/capture.ps1 -Exe ./build/docs/ScreenRelay.exe -OutputDir ./build/screenshots
       - uses: actions/upload-artifact@v7

@@ -54,7 +54,7 @@ public static class RelayDocs {
         return GetWindowThreadProcessId(w, out actual) != 0 && actual == pid &&
                IsWindowVisible(w) && !IsIconic(w);
     }
-    public static IntPtr Find(uint pid, IntPtr owner) {
+    public static IntPtr Find(uint pid, IntPtr owner, string expected) {
         IntPtr found = IntPtr.Zero;
         EnumWindows(delegate(IntPtr w, IntPtr unused) {
             if (!Owned(w, pid) || GetWindow(w, 4) != owner) return true;
@@ -63,22 +63,56 @@ public static class RelayDocs {
             if (name.ToString() != (owner == IntPtr.Zero ? "ScreenRelay.Main.1" : "#32770")) return true;
             var title = new StringBuilder(256);
             GetWindowText(w, title, title.Capacity);
-            if (!title.ToString().Contains("ScreenRelay")) return true;
+            if (!title.ToString().Contains(expected)) return true;
             found = w;
             return false;
         }, IntPtr.Zero);
         return found;
     }
-    public static void CheckButton(IntPtr main, bool click) {
-        IntPtr btn = GetDlgItem(main, 18), result;
-        var title = new StringBuilder(128);
-        if (btn == IntPtr.Zero || !IsWindowEnabled(btn) ||
-            SendMessageTimeout(btn, 13, (IntPtr)title.Capacity, title, 2, 2000, out result) == IntPtr.Zero ||
-            title.ToString().IndexOf("Extension", StringComparison.OrdinalIgnoreCase) < 0)
-            throw new InvalidOperationException("Expected the enabled English Extension button (C_TV=18).");
-        // Post asynchronously: handling WM_COMMAND opens a modal TaskDialog.
-        if (click && !PostMessage(main, 0x0111, (IntPtr)18, btn))
-            throw new InvalidOperationException("Cannot open the extension dialog.");
+    public static string ControlText(IntPtr parent, int id) {
+        IntPtr control = GetDlgItem(parent, id), result;
+        var text = new StringBuilder(512);
+        // WM_GETTEXT, including the selected item of a dropdown list.
+        if (control == IntPtr.Zero ||
+            SendMessageTimeout(control, 13, (IntPtr)text.Capacity, text, 2, 2000, out result) == IntPtr.Zero)
+            throw new InvalidOperationException("Cannot read control " + id + ".");
+        return text.ToString();
+    }
+    public static void RequireText(IntPtr parent, int id, string expected) {
+        if (ControlText(parent, id) != expected)
+            throw new InvalidOperationException("Expected '" + expected + "' on control " + id + ".");
+    }
+    public static void Command(IntPtr main, int id, bool click) {
+        // Never send Start, Choose game, Apply, Connect or the preference checkbox.
+        string expected;
+        switch (id) {
+            case 18: expected = "Extension\u2026"; break;
+            case 21: expected = "Movie"; break;
+            case 22: expected = "Game"; break;
+            case 23: expected = "Why no audio?"; break;
+            case 24: expected = "Video\u2026"; break;
+            default: throw new ArgumentOutOfRangeException("id");
+        }
+        RequireText(main, id, expected);
+        IntPtr btn = GetDlgItem(main, id);
+        if (!IsWindowEnabled(main) || !IsWindowEnabled(btn) || !IsWindowVisible(btn))
+            throw new InvalidOperationException("Unavailable button: " + expected);
+        // Post asynchronously because WM_COMMAND may open a modal window.
+        if (click && !PostMessage(main, 0x0111, (IntPtr)id, btn))
+            throw new InvalidOperationException("Cannot click " + expected);
+    }
+    public static void CloseDialog(uint pid, IntPtr main, IntPtr dialog, string expected, bool cancel) {
+        // Recheck identity before sending IDCANCEL (video) or WM_CLOSE (diagnostics).
+        if (dialog == IntPtr.Zero || main == dialog || !Owned(main, pid) ||
+            Find(pid, main, expected) != dialog)
+            throw new InvalidOperationException("Unexpected modal window.");
+        if (cancel) RequireText(dialog, 2, "Cancel");
+        bool posted = cancel ? PostMessage(dialog, 0x0111, (IntPtr)2, GetDlgItem(dialog, 2))
+                             : PostMessage(dialog, 0x0010, IntPtr.Zero, IntPtr.Zero);
+        if (!posted) throw new InvalidOperationException("Could not close the modal window.");
+    }
+    public static bool Returned(uint pid, IntPtr main, IntPtr dialog) {
+        return Owned(main, pid) && IsWindowEnabled(main) && !Owned(dialog, pid);
     }
     public static Rect Bounds(IntPtr w) {
         Rect r;
@@ -114,18 +148,41 @@ public static class RelayDocs {
 }
 '@
 
-function Wait-RelayWindow([System.Diagnostics.Process]$App, [IntPtr]$Owner) {
+function Wait-RelayWindow([System.Diagnostics.Process]$App, [IntPtr]$Owner, [string]$Title = 'ScreenRelay') {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while ($timer.Elapsed.TotalSeconds -lt 20) {
         if ($App.HasExited) { throw "ScreenRelay exited with code $($App.ExitCode)." }
-        $window = [RelayDocs]::Find($App.Id, $Owner)
+        $window = [RelayDocs]::Find($App.Id, $Owner, $Title)
         if ($window -ne [IntPtr]::Zero) {
             Start-Sleep -Milliseconds 550
             return $window
         }
         Start-Sleep -Milliseconds 100
     }
-    throw 'Timed out waiting for a ScreenRelay window.'
+    throw "Timed out waiting for '$Title'."
+}
+
+function Close-RelayDialog([int]$ProcessId, [IntPtr]$Main, [IntPtr]$Dialog, [string]$Title, [bool]$Cancel) {
+    [RelayDocs]::CloseDialog($ProcessId, $Main, $Dialog, $Title, $Cancel)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($timer.Elapsed.TotalSeconds -lt 5) {
+        if ([RelayDocs]::Returned($ProcessId, $Main, $Dialog)) { return }
+        Start-Sleep -Milliseconds 100
+    }
+    throw "Settings did not return after closing '$Title'."
+}
+
+function Wait-RelayMode([IntPtr]$Main, [string]$Expected) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($timer.Elapsed.TotalSeconds -lt 5) {
+        if ([RelayDocs]::ControlText($Main, 17) -ceq $Expected) {
+            Start-Sleep -Milliseconds 250
+            [RelayDocs]::RequireText($Main, 17, $Expected)
+            return
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    throw "Audio source did not switch to '$Expected'."
 }
 
 function Test-RelayImage([Drawing.Bitmap]$Bitmap, [bool]$Settings) {
@@ -157,7 +214,7 @@ function Save-RelayWindow([IntPtr]$Window, [int]$ProcessId, [string]$Name) {
                 try { $ok = [RelayDocs]::Render($Window, $ProcessId, $dc, $outer, ($attempt % 3)) }
                 finally { $graphics.ReleaseHdc($dc) }
             } finally { $graphics.Dispose() }
-            if ($ok -and (Test-RelayImage $bitmap ($Name -eq 'settings.png'))) {
+            if ($ok -and (Test-RelayImage $bitmap ($Name -in 'settings.png', 'game.png'))) {
                 $region = [Drawing.Rectangle]::new(($frame.L - $outer.L), ($frame.T - $outer.T), $frame.Width, $frame.Height)
                 $crop = $bitmap.Clone($region, $format)
                 try { $crop.Save((Join-Path $destination $Name), [Drawing.Imaging.ImageFormat]::Png) }
@@ -176,12 +233,35 @@ $app = $null
 try {
     $app = Start-Process -FilePath $program -WorkingDirectory (Split-Path -Parent $program) -PassThru
     $main = Wait-RelayWindow $app ([IntPtr]::Zero)
-    [RelayDocs]::CheckButton($main, $false)
+    Wait-RelayMode $main 'One Chrome tab'
+    [RelayDocs]::Command($main, 18, $false)
     Save-RelayWindow $main $app.Id 'settings.png'
-    [RelayDocs]::CheckButton($main, $true)
-    $dialog = Wait-RelayWindow $app $main
+
+    [RelayDocs]::Command($main, 24, $true)
+    $video = Wait-RelayWindow $app $main 'Video settings'
+    [RelayDocs]::RequireText($video, 321, 'Frame rate target')
+    [RelayDocs]::RequireText($video, 313, 'Show mouse pointer')
+    [RelayDocs]::RequireText($video, 315, 'Share only a rectangle')
+    [RelayDocs]::RequireText($video, 2, 'Cancel')
+    Save-RelayWindow $video $app.Id 'video.png'
+    Close-RelayDialog $app.Id $main $video 'Video settings' $true
+    Wait-RelayMode $main 'One Chrome tab'
+
+    [RelayDocs]::Command($main, 22, $true)
+    Wait-RelayMode $main 'Game only'
+    Save-RelayWindow $main $app.Id 'game.png'
+    [RelayDocs]::Command($main, 21, $true)
+    Wait-RelayMode $main 'One Chrome tab'
+
+    [RelayDocs]::Command($main, 23, $true)
+    $diagnostics = Wait-RelayWindow $app $main 'Why no audio'
+    Close-RelayDialog $app.Id $main $diagnostics 'Why no audio' $false
+    Wait-RelayMode $main 'One Chrome tab'
+
+    [RelayDocs]::Command($main, 18, $true)
+    $dialog = Wait-RelayWindow $app $main 'Chrome extension'
     Save-RelayWindow $dialog $app.Id 'extension.png'
-    # Do not confirm, send Enter or click any task dialog buttons.
+    # Leave the extension dialog untouched, including its default Connect button.
 } finally {
     if ($null -ne $app) {
         try {

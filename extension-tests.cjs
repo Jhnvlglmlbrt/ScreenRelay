@@ -10,7 +10,7 @@ const id=crypto.createHash('sha256').update(Buffer.from(manifest.key,'base64')).
   .replace(/./g,x=>String.fromCharCode(97+parseInt(x,16)));
 assert(fs.readFileSync('identity.hpp','utf8').includes('chrome-extension://'+id+'/'));
 assert.equal(manifest.manifest_version,3);
-assert.equal(manifest.version,'0.4.1');
+assert.equal(manifest.version,'0.4.2');
 assert.equal(manifest.commands._execute_action.suggested_key.default,'Ctrl+Shift+Y');
 assert.equal(manifest.action.default_popup,undefined);
 assert.equal(manifest.host_permissions,undefined);
@@ -77,9 +77,12 @@ vm.runInNewContext(read('offscreen.js'),{
   chrome:{runtime:pageRuntime},AudioContext:Context,AudioWorkletNode:Worklet,
   navigator:{mediaDevices},window:{addEventListener(){}},btoa
 });
-let role='SECONDARY', badge='', timer, native, allowReplies=true;
+let role='SECONDARY', badge='', timer, native, allowReplies=true, legacy=false;
+const diagnostic=/^MUTE:(MOVED|INACTIVE|MINIMIZED|LOADING|PAUSED|LAYOUT|WINDOW|CHECKING|DETACHED|ERROR)$/;
 const messages=[];
 const audioPackets=()=>messages.filter(m=>m.length===4704);
+const hellos=()=>messages.filter(m=>m==='HELLO').length;
+const reason=()=>messages.filter(m=>m.startsWith('MUTE')).at(-1);
 const tab={id:41,windowId:5,active:true,status:'complete'};
 const other={...tab,id:77,active:false};
 const playing={id:93,windowId:12,active:true,audible:true,status:'complete',
@@ -95,9 +98,12 @@ const chrome={
     connectNative(name){
       assert.equal(name,'com.screenrelay.tab');
       const [a,b]=ports('native'); native=b;
+      let helloCount=0;
       b.onMessage.addListener(m=>{
-        assert(typeof m==='string' && (['HELLO','MUTE','POLL'].includes(m) || /^[A-Za-z0-9+/]{4704}$/.test(m)));
-        messages.push(m);if(allowReplies)b.postMessage(role);
+        assert(typeof m==='string' && (['HELLO','MUTE','POLL'].includes(m) ||
+          (!legacy && diagnostic.test(m)) || /^[A-Za-z0-9+/]{4704}$/.test(m)));
+        const probe=m==='HELLO' && ++helloCount===2;
+        messages.push(m);if(allowReplies)b.postMessage(probe&&!legacy&&role!=='STOP'?'+'+role:role);
       });
       return a;
     },
@@ -117,7 +123,8 @@ const chrome={
   system:{display:{onDisplayChanged:event(),getInfo:async()=>displays}}
 };
 let now=20;
-const worker={chrome,performance:{now:()=>now},setInterval:f=>{timer=f;return 1},clearInterval:()=>{timer=null}};
+const worker={chrome,performance:{now:()=>now},setTimeout,clearTimeout,
+  setInterval:f=>{timer=f;return 1},clearInterval:()=>{timer=null}};
 vm.runInNewContext(read('worker.js'),worker);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 const period=async()=>{now+=180;timer();await flush()};
@@ -165,44 +172,73 @@ async function alreadyPlayingOnTV(){
   render();await flush();
   assert.equal(audioPackets().length,prior+1);
   assert.equal(Buffer.from(audioPackets().at(-1),'base64').readInt16LE(0),-32768);
+  // Temporarily switch away from the tab preset and return to it. The bridge
+  // and selected tab must survive without another handshake or user gesture.
+  const beforePause=hellos(), port=native, stream=track;
+  role='PAUSED';await period();assert.equal(reason(),'MUTE:PAUSED');
+  render();await flush();assert.equal(audioPackets().length,prior+1);
+  await period();role='SECONDARY';await period();
+  assert.equal(hellos(),beforePause);assert.equal(port,native);assert.equal(track,stream);
+  assert.equal(reason(),'MUTE');assert.equal(badge,'LIVE');
+  render();await flush();assert.equal(audioPackets().length,prior+2);
   await shortcut(playing);
   assert.equal(badge,'');assert.equal(stopped,priorStops+1);assert(!activeDoc);assert(!timer);
-  render();await flush();assert.equal(audioPackets().length,prior+1);
+  render();await flush();assert.equal(audioPackets().length,prior+2);
   assert.deepEqual(playing,original);assert.deepEqual(changes,[]);
 }
 async function test(){
   assert.equal(captureCount,0);assert.equal(messages.length,0);
   chrome.action.onClicked.fire(tab);await flush();
   assert.equal(messages[0],'HELLO');assert.equal(badge,'WAIT');
+  assert.equal(hellos(),2);assert.equal(reason(),'MUTE:MOVED');
+  const mutedCount=messages.filter(m=>m.startsWith('MUTE')).length;
+  await period();await period();
+  assert.equal(messages.filter(m=>m.startsWith('MUTE')).length,mutedCount);
   assert.equal(captureCount,1);assert.equal(heard,1);
   render();await flush();assert.equal(audioPackets().length,0);
   await move(-500);assert.equal(badge,'WAIT'); // Exact tie
   await move(-1300);assert.equal(badge,'LIVE');
+  assert.equal(reason(),'MUTE'); // Clear previous cause even before any PCM.
   for(let i=0;i<7;i++)render(128);await flush();
   assert.equal(audioPackets().length,1);
   const first=Buffer.from(audioPackets()[0],'base64');
   assert.equal(first.length,3528);
   assert.equal(first.readInt16LE(0),-32768);assert.equal(first.readInt16LE(2),32767);
-  render(400);await move(100);assert.equal(messages.at(-1),'MUTE');
+  render(400);await move(100);assert.equal(reason(),'MUTE:MOVED');
   assert.equal(badge,'WAIT');render();await flush();assert.equal(audioPackets().length,1);
   assert.equal(muted,0);assert.equal(heard,1); // No interruptions for the local viewer
   await move(-1400);render(500,true);await flush();assert.equal(audioPackets().length,1);
   render(382,true);await flush();assert.equal(audioPackets().length,2);
   assert.equal(Buffer.from(audioPackets()[1],'base64').readInt16LE(2),-32768);
   tab.active=false;chrome.tabs.onActivated.fire({windowId:5,tabId:77});await flush();
+  assert.equal(reason(),'MUTE:INACTIVE');
   assert.equal(badge,'WAIT');tab.active=true;await period();assert.equal(badge,'LIVE');
   win.state='minimized';await period();assert.equal(badge,'WAIT');
+  assert.equal(reason(),'MUTE:MINIMIZED');
   win.state='fullscreen';await period();assert.equal(badge,'LIVE');
   chrome.tabs.onDetached.fire(41);await period();assert.equal(badge,'WAIT');
+  assert.equal(reason(),'MUTE:DETACHED');
   win.id=tab.windowId=6;chrome.tabs.onAttached.fire(41,{newWindowId:6});await flush();assert.equal(badge,'LIVE');
   displays.push({...displays[1]});await period();assert.equal(badge,'WAIT');displays.pop();
+  assert.equal(reason(),'MUTE:LAYOUT');
+  const ordinaryGet=chrome.windows.get;
+  chrome.windows.get=async()=>{throw Error('https://private.invalid/window-title')};
+  await period();assert.equal(reason(),'MUTE:WINDOW');
+  chrome.windows.get=ordinaryGet;
   role='PAUSED';await period();assert.equal(badge,'WAIT');
+  assert.equal(reason(),'MUTE:PAUSED');
+  const sameNative=native, starts=hellos(), sameTrack=track, priorAudio=audioPackets().length;
+  await period();await period();render();await flush();
+  assert.equal(reason(),'MUTE:PAUSED');assert.equal(audioPackets().length,priorAudio);
   role='SECONDARY';await period();assert.equal(badge,'LIVE');
+  assert.equal(reason(),'MUTE');assert.equal(native,sameNative);
+  assert.equal(hellos(),starts);assert.equal(track,sameTrack);
   assert.equal(heard,1);assert.equal(muted,0);
   allowReplies=false;
   for(let i=0;i<10;i++){render();await flush()}
   assert.equal(audioPackets().length,6);
   now+=700;render();await flush();assert.equal(badge,'WAIT');
+  assert.equal(reason(),'MUTE:CHECKING');
   native.disconnect();await flush();assert.equal(badge,'ERR');assert.equal(stopped,1);
   assert(!activeDoc);assert(!timer);
   allowReplies=true;
@@ -223,7 +259,7 @@ async function test(){
   chrome.windows.get=()=>new Promise(resolve=>{release=()=>resolve({...win})});
   await period();assert.equal(typeof release,'function');
   await navigate(tab,'loading','https://movie-two.invalid/watch/2');
-  assert.equal(messages.at(-1),'MUTE');
+  assert.equal(reason(),'MUTE:LOADING');
   chrome.windows.get=normalGet;release();await flush();
   await activate(other);await period();assert.equal(badge,'WAIT');
   await navigate(other,'complete');await period();assert.equal(badge,'WAIT');
@@ -252,6 +288,31 @@ async function test(){
   assert(!activeDoc);assert(!timer);assert.equal(stopped,5);assert.equal(badge,'');
   await shortcut(other);assert.equal(badge,'ERR');assert(!activeDoc);
   await alreadyPlayingOnTV();
-  console.log('Chrome MV3 mock integration passed: already-playing TV tab without navigation, Ctrl+Shift+Y, two films in one tab, reassignment, local audio, PCM, mute, disconnect, teardown');
+
+  // The host must receive only the fixed code, never a browser error or URL.
+  const originalCapture=chrome.tabCapture.getMediaStreamId;
+  chrome.tabCapture.getMediaStreamId=async()=>{throw Error(playing.url)};
+  await shortcut(playing);
+  assert.equal(reason(),'MUTE:ERROR');assert.equal(badge,'ERR');assert(!timer);assert(!activeDoc);
+  // A fast rejection may precede the native host's first reply.
+  allowReplies=false;
+  await shortcut(playing);assert.equal(messages.at(-1),'HELLO');
+  allowReplies=true;native.postMessage('SECONDARY');await flush();
+  assert.equal(reason(),'MUTE:ERROR');assert.equal(badge,'ERR');assert(!timer);assert(!activeDoc);
+  chrome.tabCapture.getMediaStreamId=originalCapture;
+
+  // A pre-diagnostics host answers both HELLOs without a capability marker.
+  // It still receives ordinary PCM and plain MUTE with no reason suffix.
+  legacy=true;
+  const beforeLegacy=messages.length;
+  await shortcut(playing);
+  assert.equal(badge,'LIVE');render();await flush();
+  await move(80);assert.equal(badge,'WAIT');assert.equal(reason(),'MUTE');
+  await move(-1300);assert.equal(badge,'LIVE');
+  await shortcut(playing);
+  assert(!messages.slice(beforeLegacy).some(m=>m.startsWith('MUTE:')));
+  assert(messages.slice(beforeLegacy).some(m=>m.length===4704));
+  assert(!timer);assert(!activeDoc);
+  console.log('Chrome MV3 integration passed: selected tab, PCM, navigation, fixed diagnostics, pause/resume, legacy host, teardown');
 }
 test().catch(error=>{console.error(error);process.exitCode=1});

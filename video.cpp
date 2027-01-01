@@ -1,4 +1,5 @@
 #include "video.hpp"
+#include "videoarea.hpp"
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <d2d1_1.h>
@@ -30,6 +31,46 @@ struct Fit {
 
 void paintPointer(HDC dest, const RECT& rect, const Fit& fit);
 
+// A hotplug can make old desktop coordinates cover an unrelated monitor.
+// Check the explicit handle, role, device and complete bounds. Never redirect
+// a missing handle to a "nearest" display or the Windows primary display.
+struct Screen {
+    HMONITOR handle = nullptr;
+    MONITORINFOEXW initial{};
+    RECT area{};
+    bool cursor = true, workOnly = false;
+
+    int width() const { return area.right - area.left; }
+    int height() const { return area.bottom - area.top; }
+
+    bool matches() const {
+        MONITORINFOEXW now{};
+        now.cbSize = sizeof now;
+        const RECT& r = initial.rcMonitor;
+        return handle && GetMonitorInfoW(handle,&now) &&
+            (now.dwFlags & MONITORINFOF_PRIMARY) == (initial.dwFlags & MONITORINFOF_PRIMARY) &&
+            (!workOnly || EqualRect(&initial.rcWork,&now.rcWork)) &&
+            EqualRect(&r,&now.rcMonitor) && !lstrcmpiW(initial.szDevice,now.szDevice) &&
+            MonitorFromPoint({r.left,r.top},MONITOR_DEFAULTTONULL) == handle &&
+            MonitorFromPoint({r.right-1,r.bottom-1},MONITOR_DEFAULTTONULL) == handle;
+    }
+
+    bool select(HMONITOR display, bool secondaryOnly, bool showCursor, bool hideTaskbar, RECT crop) {
+        initial.cbSize = sizeof initial;
+        if (!display || !GetMonitorInfoW(display,&initial) ||
+            (secondaryOnly && (initial.dwFlags & MONITORINFOF_PRIMARY)) ||
+            IsRectEmpty(&initial.rcMonitor)) return false;
+        auto bounds = [](const RECT& r) -> videoarea::Rect { return {r.left,r.top,r.right,r.bottom}; };
+        auto a = videoarea::select(bounds(initial.rcMonitor),bounds(initial.rcWork),hideTaskbar,bounds(crop));
+        if (!a.valid()) return false;
+        area = {a.left,a.top,a.right,a.bottom};
+        cursor = showCursor;
+        workOnly = hideTaskbar;
+        handle = display;
+        return matches();
+    }
+};
+
 // After a flip chain is associated with LIVE, Windows ignores GDI drawing
 // to that HWND. If desktop duplication is interrupted, read the same source
 // into a top-down memory bitmap and keep presenting with the original chain.
@@ -45,7 +86,8 @@ struct DesktopDib {
         if (memory) DeleteDC(memory);
     }
 
-    bool read(const RECT& source) {
+    bool read(const Screen& selected) {
+        const RECT& source = selected.area;
         const int sw = source.right-source.left, sh = source.bottom-source.top;
         HDC screen = GetDC(nullptr);
         if (!screen) return false;
@@ -61,12 +103,14 @@ struct DesktopDib {
             bitmap = CreateDIBSection(screen,&info,DIB_RGB_COLORS,&pixels,nullptr,0);
             if (memory && bitmap) previous = SelectObject(memory,bitmap);
         }
-        bool ok = previous && pixels &&
+        bool ok = previous && pixels && selected.matches() &&
             BitBlt(memory,0,0,sw,sh,screen,source.left,source.top,SRCCOPY|CAPTUREBLT);
         ReleaseDC(nullptr,screen);
         if (!ok) return false;
-        paintPointer(memory,source,Fit(sw,sh,sw,sh));
-        return GdiFlush() != FALSE;
+        if (selected.cursor) paintPointer(memory,source,Fit(sw,sh,sw,sh));
+        // A reconfiguration between the check and BitBlt must not publish
+        // even one frame. This memory bitmap is never itself a LIVE surface.
+        return GdiFlush() != FALSE && selected.matches();
     }
 };
 
@@ -75,8 +119,6 @@ struct Gpu {
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<IDXGIOutputDuplication> source;
     ComPtr<IDXGISwapChain1> swap;
-    ComPtr<IDXGIOutput1> output;
-    HMONITOR selectedMonitor = nullptr;
     ComPtr<ID2D1Device> d2d;
     ComPtr<ID2D1DeviceContext> draw;
     ComPtr<ID3D11Texture2D> copy;
@@ -108,39 +150,47 @@ struct Gpu {
         }
     }
 
-    bool duplicate(UINT w, UINT h) {
+    bool duplicate(const Screen& screen) {
+        // Re-enumerate the output after unplug/replug. An old factory may
+        // still describe the device layout from before the display change.
+        ComPtr<IDXGIFactory1> factory;
+        ComPtr<IDXGIAdapter1> adapter;
+        ComPtr<IDXGIOutput1> output;
+        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf()))) ||
+            !findOutput(factory.Get(),screen.handle,adapter.GetAddressOf(),output.GetAddressOf()))
+            return false;
+        const RECT& rect = screen.initial.rcMonitor;
         DXGI_OUTPUT_DESC d{};
         if (FAILED(output->GetDesc(&d)) || !d.AttachedToDesktop ||
-            d.Monitor != selectedMonitor || d.Rotation != DXGI_MODE_ROTATION_IDENTITY)
+            d.Monitor != screen.handle || d.Rotation != DXGI_MODE_ROTATION_IDENTITY ||
+            !EqualRect(&rect,&d.DesktopCoordinates) ||
+            lstrcmpiW(d.DeviceName,screen.initial.szDevice) || !screen.matches())
             return false;
         ComPtr<IDXGIOutputDuplication> next;
         if (FAILED(output->DuplicateOutput(device.Get(), next.GetAddressOf()))) return false;
         DXGI_OUTDUPL_DESC info{};
         next->GetDesc(&info);
-        if (info.ModeDesc.Width != w || info.ModeDesc.Height != h) return false;
+        if (info.ModeDesc.Width != UINT(rect.right-rect.left) ||
+            info.ModeDesc.Height != UINT(rect.bottom-rect.top)) return false;
         source.Attach(next.Detach());
         valid = false;
         started = GetTickCount64();
         return true;
     }
 
-    bool init(HWND dest, HMONITOR mon, UINT w, UINT h) {
-        selectedMonitor = mon;
-        ComPtr<IDXGIFactory2> factory;
-        ComPtr<IDXGIAdapter1> adapter;
-        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf()))) ||
-            !findOutput(factory.Get(), mon, adapter.GetAddressOf(), output.GetAddressOf())) return false;
-        if (FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
-                    D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
-                    device.GetAddressOf(), nullptr, context.GetAddressOf()))) return false;
-        if (!duplicate(w,h)) return false;
+    void detach() {
+        source.Reset();
+        pointer.Reset();
+        desktop.Reset();
+        copy.Reset();
+        dib.reset();
+        pos = {};
+        pointerSize = {};
+        valid = false;
+        started = retryAt = 0;
+    }
 
-        ComPtr<IDXGIDevice> dx;
-        if (FAILED(device.As(&dx)) ||
-            FAILED(D2D1CreateDevice(dx.Get(), nullptr, d2d.GetAddressOf())) ||
-            FAILED(d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, draw.GetAddressOf()))) return false;
-        draw->SetDpi(96,96);
-
+    bool attach(UINT w, UINT h) {
         // A persistent shader-readable copy keeps the duplication frame lifetime
         // short and allows repainting an unchanged desktop after a window resize.
         D3D11_TEXTURE2D_DESC t{};
@@ -149,15 +199,34 @@ struct Gpu {
         t.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         ComPtr<IDXGISurface> surface;
         D2D1_BITMAP_PROPERTIES1 p{{t.Format, D2D1_ALPHA_MODE_IGNORE},96,96,D2D1_BITMAP_OPTIONS_NONE,nullptr};
-        if (FAILED(device->CreateTexture2D(&t, nullptr, copy.GetAddressOf())) ||
-            FAILED(copy.As(&surface)) ||
-            FAILED(draw->CreateBitmapFromDxgiSurface(surface.Get(), &p, desktop.GetAddressOf()))) return false;
+        return SUCCEEDED(device->CreateTexture2D(&t, nullptr, copy.GetAddressOf())) &&
+            SUCCEEDED(copy.As(&surface)) &&
+            SUCCEEDED(draw->CreateBitmapFromDxgiSurface(surface.Get(), &p, desktop.GetAddressOf()));
+    }
+
+    bool init(HWND dest, HMONITOR mon) {
+        ComPtr<IDXGIFactory2> factory;
+        ComPtr<IDXGIAdapter1> adapter;
+        ComPtr<IDXGIOutput1> output;
+        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf())))) return false;
+        if (mon && !findOutput(factory.Get(),mon,adapter.GetAddressOf(),output.GetAddressOf())) return false;
+        // A new LIVE window may start in standby, with only a presentation
+        // device. No desktop capture is created until an explicit start().
+        if (FAILED(D3D11CreateDevice(adapter.Get(),mon ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,
+                    nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,nullptr,0,D3D11_SDK_VERSION,
+                    device.GetAddressOf(), nullptr, context.GetAddressOf()))) return false;
+
+        ComPtr<IDXGIDevice> dx;
+        if (FAILED(device.As(&dx)) ||
+            FAILED(D2D1CreateDevice(dx.Get(), nullptr, d2d.GetAddressOf())) ||
+            FAILED(d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, draw.GetAddressOf()))) return false;
+        draw->SetDpi(96,96);
 
         // A windowed flip chain keeps updating even when other windows cover
         // LIVE. Full-frame redraw on every tick permits FLIP_DISCARD.
         // This is the last fallible step before committing to GPU presentation.
         DXGI_SWAP_CHAIN_DESC1 sc{};
-        sc.Format = t.Format;
+        sc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
         sc.SampleDesc.Count = 1; sc.BufferCount = 2;
         sc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
         sc.Scaling = DXGI_SCALING_STRETCH;
@@ -172,6 +241,7 @@ struct Gpu {
     bool resize(UINT w, UINT h) {
         if (cw == w && ch == h) return true;
         draw->SetTarget(nullptr);
+        cw = ch = 0;
         context->ClearState();
         context->Flush();
         ComPtr<IDXGISurface> back;
@@ -184,6 +254,17 @@ struct Gpu {
         draw->SetTarget(target.Get());
         cw = w; ch = h;
         return true;
+    }
+
+    bool black(UINT w, UINT h, bool first) {
+        if (!resize(w,h)) return false;
+        draw->BeginDraw();
+        draw->Clear(D2D1_COLOR_F{0,0,0,1});
+        if (FAILED(draw->EndDraw())) return false;
+        // The first black frame must not be discarded by DO_NOT_WAIT. Later
+        // ticks redraw the matte without blocking the message pump.
+        HRESULT hr = first ? swap->Present(0,0) : swap->Present(1,DXGI_PRESENT_DO_NOT_WAIT);
+        return SUCCEEDED(hr) || (!first && hr == DXGI_ERROR_WAS_STILL_DRAWING);
     }
 
     void updatePointer(UINT bytes) {
@@ -225,7 +306,7 @@ struct Gpu {
         draw->CreateBitmap(pointerSize, rgba.data(), w*4, &props, pointer.GetAddressOf());
     }
 
-    bool capture() {
+    bool capture(const Screen& screen) {
         DXGI_OUTDUPL_FRAME_INFO frame{};
         ComPtr<IDXGIResource> resource;
         HRESULT hr = source->AcquireNextFrame(0, &frame, resource.GetAddressOf());
@@ -234,10 +315,23 @@ struct Gpu {
         } else {
             if (FAILED(hr)) return false;
             ComPtr<ID3D11Texture2D> tex;
-            bool ok = SUCCEEDED(resource.As(&tex));
+            bool ok = resource && SUCCEEDED(resource.As(&tex));
             if (ok && (!valid || frame.LastPresentTime.QuadPart)) {
-                context->CopyResource(copy.Get(), tex.Get());
-                valid = true;
+                const RECT& full = screen.initial.rcMonitor;
+                const RECT& part = screen.area;
+                D3D11_TEXTURE2D_DESC actual{};
+                tex->GetDesc(&actual);
+                ok = actual.Width == UINT(full.right-full.left) &&
+                     actual.Height == UINT(full.bottom-full.top) &&
+                     actual.Format == DXGI_FORMAT_B8G8R8A8_UNORM;
+                if (ok) {
+                    // Copy only the crop. Filtering at its edges cannot sample
+                    // adjacent desktop pixels, even when scaling down.
+                    const D3D11_BOX box{UINT(part.left-full.left),UINT(part.top-full.top),0,
+                                        UINT(part.right-full.left),UINT(part.bottom-full.top),1};
+                    context->CopySubresourceRegion(copy.Get(),0,0,0,0,tex.Get(),0,&box);
+                    valid = true;
+                }
             }
             if (frame.LastMouseUpdateTime.QuadPart) pos = frame.PointerPosition;
             if (frame.PointerShapeBufferSize) updatePointer(frame.PointerShapeBufferSize);
@@ -246,14 +340,17 @@ struct Gpu {
         return true;
     }
 
-    bool render(UINT w, UINT h, const RECT& rect) {
+    bool render(UINT w, UINT h, const Screen& screen) {
+        const RECT& rect = screen.area;
         const int sw = rect.right-rect.left, sh = rect.bottom-rect.top;
         const auto now = GetTickCount64();
-        if (!source && now >= retryAt) {
+        // Some GPUs bake the hardware cursor into duplication frames. For
+        // cursor-free mode use the pointer-free desktop DC as the input.
+        if (screen.cursor && !source && now >= retryAt) {
             retryAt = now + 3000;
-            duplicate(sw,sh);
+            duplicate(screen);
         }
-        if (source && !capture()) {
+        if (source && !capture(screen)) {
             source.Reset();
             pointer.Reset();
             pos = {};
@@ -262,7 +359,7 @@ struct Gpu {
         }
         if (!valid) {
             if (!dib) dib.reset(new DesktopDib);
-            if (!dib->read(rect)) return false;
+            if (!dib->read(screen)) return false;
             context->UpdateSubresource(copy.Get(),0,nullptr,dib->pixels,UINT(sw)*4,0);
         } else {
             dib.reset();
@@ -272,15 +369,16 @@ struct Gpu {
         draw->BeginDraw();
         draw->Clear(D2D1_COLOR_F{0,0,0,1});
         draw->DrawBitmap(desktop.Get(), fit.rect());
-        if (pos.Visible && pointer) {
+        if (screen.cursor && pos.Visible && pointer) {
             const float sx = float(fit.w)/sw, sy = float(fit.h)/sh;
-            const float x = fit.x+sx*pos.Position.x, y = fit.y+sy*pos.Position.y;
+            const float x = fit.x+sx*(pos.Position.x - (rect.left-screen.initial.rcMonitor.left));
+            const float y = fit.y+sy*(pos.Position.y - (rect.top-screen.initial.rcMonitor.top));
             draw->PushAxisAlignedClip(fit.rect(),D2D1_ANTIALIAS_MODE_ALIASED);
             draw->DrawBitmap(pointer.Get(),
                 D2D1_RECT_F{x,y,x+sx*pointerSize.width,y+sy*pointerSize.height});
             draw->PopAxisAlignedClip();
         }
-        if (FAILED(draw->EndDraw())) return false;
+        if (FAILED(draw->EndDraw()) || !screen.matches()) return false;
         const HRESULT hr = swap->Present(1, DXGI_PRESENT_DO_NOT_WAIT);
         // Keep pumping frames on temporary backpressure and all success
         // statuses, including DXGI_STATUS_OCCLUDED if a driver reports it.
@@ -309,40 +407,70 @@ void paintPointer(HDC dest, const RECT& rect, const Fit& fit) {
 
 struct Video::State {
     HWND dest{};
-    HMONITOR mon{};
-    MONITORINFOEXW initial{};
-    int sw = 0, sh = 0;
-    bool broken = false;
+    Screen screen{};
+    bool broken = false, secondaryOnly = false, initialized = false;
     std::unique_ptr<Gpu> gpu;
+    std::unique_ptr<DesktopDib> dib;
 
-    bool matches() const {
-        MONITORINFOEXW now{};
-        now.cbSize = sizeof now;
-        return GetMonitorInfoW(mon,&now) && EqualRect(&initial.rcMonitor,&now.rcMonitor)
-            && !lstrcmpiW(initial.szDevice,now.szDevice);
+    // Select the presenter once per HWND. In particular, never draw GDI
+    // directly into a window that already has an attached flip swap chain.
+    void presenter(HMONITOR preferred) {
+        if (initialized) return;
+        initialized = true;
+        gpu.reset(new Gpu);
+        if (!gpu->init(dest,preferred)) gpu.reset();
     }
 
-    bool gdi(int w, int h) const {
-        HDC screen = GetDC(nullptr);
-        HDC dc = GetDC(dest);
-        bool ok = false;
-        if (screen && dc) {
-            Fit fit(sw,sh,w,h);
-            const RECT& r = initial.rcMonitor;
-            int saved = SaveDC(dc);
-            if (fit.w != w || fit.h != h) {
-                ExcludeClipRect(dc,fit.x,fit.y,fit.x+fit.w,fit.y+fit.h);
-                PatBlt(dc,0,0,w,h,BLACKNESS);
-                RestoreDC(dc,saved);
-                saved = SaveDC(dc);
-            }
-            SetStretchBltMode(dc,COLORONCOLOR);
-            ok = StretchBlt(dc,fit.x,fit.y,fit.w,fit.h,screen,r.left,r.top,sw,sh,SRCCOPY|CAPTUREBLT);
-            if (ok) paintPointer(dc,r,fit);
-            RestoreDC(dc,saved);
+    void detach() {
+        screen = {};
+        if (gpu) gpu->detach();
+        dib.reset();
+    }
+
+    bool black(bool first) {
+        RECT client{};
+        if (!GetClientRect(dest,&client)) return false;
+        int w = client.right, h = client.bottom;
+        if (w <= 0 || h <= 0 || IsIconic(dest)) {
+            // Clear the last valid buffer even if Windows reports an empty
+            // client area. The first tick after restore redraws at the new size.
+            if (gpu && gpu->cw && gpu->ch) return gpu->black(gpu->cw,gpu->ch,first);
+            if (w <= 0 || h <= 0) return true;
         }
-        if (dc) ReleaseDC(dest,dc);
-        if (screen) ReleaseDC(nullptr,screen);
+        if (gpu) return gpu->black(w,h,first);
+        HDC dc = GetDC(dest);
+        if (!dc) return false;
+        const bool ok = PatBlt(dc,0,0,w,h,BLACKNESS) && GdiFlush();
+        ReleaseDC(dest,dc);
+        return ok;
+    }
+
+    bool fail() {
+        detach();
+        black(true);
+        broken = true;
+        return false;
+    }
+
+    bool gdi(int w, int h) {
+        if (!dib) dib.reset(new DesktopDib);
+        if (!dib->read(screen)) return false;
+        HDC dc = GetDC(dest);
+        if (!dc) return false;
+        const int sw = screen.width(), sh = screen.height();
+        Fit fit(sw,sh,w,h);
+        int saved = SaveDC(dc);
+        if (fit.w != w || fit.h != h) {
+            ExcludeClipRect(dc,fit.x,fit.y,fit.x+fit.w,fit.y+fit.h);
+            PatBlt(dc,0,0,w,h,BLACKNESS);
+            RestoreDC(dc,saved);
+            saved = SaveDC(dc);
+        }
+        SetStretchBltMode(dc,COLORONCOLOR);
+        const bool ok = screen.matches() &&
+            StretchBlt(dc,fit.x,fit.y,fit.w,fit.h,dib->memory,0,0,sw,sh,SRCCOPY);
+        RestoreDC(dc,saved);
+        ReleaseDC(dest,dc);
         return ok;
     }
 };
@@ -350,22 +478,43 @@ struct Video::State {
 Video::Video() = default;
 Video::~Video() { stop(); }
 
-bool Video::start(HWND output, HMONITOR display) {
+void Video::window(HWND output) {
+    if (state && state->dest == output) return;
     stop();
     state = new State;
-    state->mon = display;
     state->dest = output;
-    state->initial.cbSize = sizeof state->initial;
-    if (!IsWindow(output) || !GetMonitorInfoW(display,&state->initial)) {
-        state->broken = true;
-        return false;
+}
+
+void Video::configure(bool cursor, bool hideTaskbar, RECT crop) {
+    if (includeCursor == cursor && workOnly == hideTaskbar && EqualRect(&region,&crop)) return;
+    includeCursor = cursor;
+    workOnly = hideTaskbar;
+    region = crop;
+    if (state && state->screen.handle) {
+        if (!state->screen.matches()) { state->fail(); return; }
+        start(state->dest,state->screen.handle);
     }
-    const RECT& rc = state->initial.rcMonitor;
-    state->sw = rc.right-rc.left;
-    state->sh = rc.bottom-rc.top;
-    if (state->sw <= 0 || state->sh <= 0) { state->broken = true; return false; }
-    state->gpu.reset(new Gpu);
-    if (!state->gpu->init(output,display,state->sw,state->sh)) state->gpu.reset();
+}
+
+bool Video::standby(HWND output) {
+    window(output);
+    state->detach();
+    if (!IsWindow(output)) { state->broken = true; return false; }
+    state->presenter(nullptr);
+    state->broken = !state->black(true);
+    return !failed();
+}
+
+bool Video::start(HWND output, HMONITOR display) {
+    window(output);
+    auto& s = *state;
+    if (!IsWindow(output)) { s.detach(); s.broken = true; return false; }
+    if (s.screen.handle && !standby(output)) return false;
+    if (!s.screen.select(display,s.secondaryOnly,includeCursor,workOnly,region)) return s.fail();
+    if (!(s.screen.initial.dwFlags & MONITORINFOF_PRIMARY)) s.secondaryOnly = true;
+    s.presenter(display);
+    if (s.gpu && !s.gpu->attach(s.screen.width(),s.screen.height())) return s.fail();
+    s.broken = false;
     tick();
     return !failed();
 }
@@ -373,13 +522,16 @@ bool Video::start(HWND output, HMONITOR display) {
 void Video::tick() {
     if (!state || state->broken) return;
     auto& s = *state;
+    if (!s.screen.handle) {
+        if (!IsIconic(s.dest)) s.broken = !s.black(false);
+        return;
+    }
     RECT rect{};
-    if (!s.matches() || !GetClientRect(s.dest,&rect)) { s.broken = true; return; }
+    if (!s.screen.matches() || !GetClientRect(s.dest,&rect)) { s.fail(); return; }
     if (IsIconic(s.dest) || rect.right <= 0 || rect.bottom <= 0) return;
-    // Choose the presentation API once per HWND. A device-loss error after
-    // flip initialization requires stopping LIVE and creating a fresh HWND.
-    if (s.gpu) s.broken = !s.gpu->render(rect.right,rect.bottom,s.initial.rcMonitor);
-    else s.broken = !s.gdi(rect.right,rect.bottom);
+    const bool ok = s.gpu ? s.gpu->render(rect.right,rect.bottom,s.screen)
+                          : s.gdi(rect.right,rect.bottom);
+    if (!ok) s.fail();
 }
 
 void Video::stop() { delete state; state = nullptr; }
@@ -387,6 +539,7 @@ bool Video::failed() const { return state && state->broken; }
 const wchar_t* Video::status() const {
     if (!state) return L"";
     if (state->broken) return L"Display unavailable";
+    if (!state->screen.handle) return L"Standby";
     if (!state->gpu) return L"GDI";
     return state->gpu->dib ? L"GDI → DXGI" : L"DXGI";
 }

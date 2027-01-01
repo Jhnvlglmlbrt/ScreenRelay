@@ -60,12 +60,12 @@ int main() {
     assert(!a.live()&&!a.peak()&&!a.failed());
     a.start(L"");
     expect([&]{return a.failed();});
-    assert(!a.error().empty());
+    assert(!a.outputReady() && !a.error().empty());
     a.start(L"bad");expect([&]{return a.failed();});
     a.stop();
     a.start(L"port"); a.update({0,1234,100,100,200});
     expect([&]{return lastLevel==300 && a.live()==2;});
-    assert(opens==2);
+    assert(a.outputReady() && opens==2);
     a.update({100});
     expect([&]{return lastLevel==100 && a.live()==1;});
     assert(resets==1);
@@ -83,6 +83,7 @@ int main() {
     unplug=true;
     expect([&]{return a.failed() && a.peak()==0;});
     a.stop();
+    assert(!a.outputReady());
     for(auto& t:callbacks)t.join();
     std::cout << "Mock WASAPI lifecycle, filtering, PID removal, tab isolation, mute, async cancellation, timeout, failure tests passed\n";
 }

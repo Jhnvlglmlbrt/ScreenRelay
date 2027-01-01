@@ -1,4 +1,6 @@
 #include "audio.hpp"
+#include "session.hpp"
+#include "displayoptions.hpp"
 #include "video.hpp"
 #include "tray.hpp"
 #include "tracker.hpp"
@@ -13,10 +15,10 @@
 
 using Text=std::wstring;
 namespace {
-constexpr int W=644,H=666;
+constexpr int W=644,H=713;
 constexpr COLORREF navy=RGB(21,35,57), green=RGB(88,225,189), muted=RGB(84,101,121),
     paper=RGB(243,246,250), white=RGB(255,255,255), blue=RGB(37,76,176), red=RGB(167,52,61);
-enum { C_SCREEN=10,C_ENDPOINT,C_EXCLUDE,C_START,C_REFRESH,C_MUTE,C_INFO,C_MODE,C_TV,C_QUICK,C_TRAY };
+enum { C_SCREEN=10,C_ENDPOINT,C_EXCLUDE,C_START,C_REFRESH,C_MUTE,C_INFO,C_MODE,C_TV,C_QUICK,C_TRAY,C_MOVIE,C_GAME,C_DIAG,C_VIDEO,C_NAME };
 constexpr DWORD panelStyle=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;
 constexpr DWORD liveStyle=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|WS_MINIMIZEBOX|WS_MAXIMIZEBOX;
 constexpr UINT sendToTray=WM_APP+87;
@@ -65,7 +67,11 @@ std::map<Text,Model> models(){
         s.header={DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,sizeof(s),p[i].sourceInfo.adapterId,p[i].sourceInfo.id};
         t.header={DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,sizeof(t),p[i].targetInfo.adapterId,p[i].targetInfo.id};
         if(!DisplayConfigGetDeviceInfo(&s.header) && !DisplayConfigGetDeviceInfo(&t.header))
-            result[s.viewGdiDeviceName]={t.monitorFriendlyDeviceName,t.monitorDevicePath};
+        {
+            // A cloned source maps to multiple targets and has no unique path.
+            if(!result.emplace(s.viewGdiDeviceName,Model{t.monitorFriendlyDeviceName,t.monitorDevicePath}).second)
+                result[s.viewGdiDeviceName].path.clear();
+        }
     }
     return result;
 }
@@ -84,6 +90,13 @@ Text combine(const std::set<Text>& names) {
 }
 struct App {
     HWND main{},live{},screen{},device{},exclude{},run{},refresh{},mute{},help{},mode{},tvButton{},quickBox{},trayButton{};
+    HWND movieButton{},gameButton{},diagnoseButton{},videoButton{},gameField{};
+    DisplayOptions options;
+    Text game,tabReason,waitingReason,endpoint;
+    bool probing=false,tabError=false, movieKey=false, gameKey=false, checking=false;
+    quick::Preset original;
+    session::Recovery recovery;
+    ULONGLONG signalAt=0;
     TvBrowser tv;
     LiveTray tray;
     bool trayHotkey=false, trayBusy=false;
@@ -145,6 +158,10 @@ struct App {
                 if(!tray.active())parkLive(edge);
                 break;
             }
+            case LiveTray::Movie: preset(session::Movie);break;
+            case LiveTray::Game: preset(session::Game);break;
+            case LiveTray::Diagnose: diagnose();break;
+            case LiveTray::Scan: scanNow();break;
             case LiveTray::Stop: stop();settings();break;
             case LiveTray::Exit: PostMessageW(main,WM_CLOSE,0,0);break;
             default: break;
@@ -170,7 +187,13 @@ struct App {
             if(source.primary||d.main||!p.valid()){
                 Button_SetCheck(quickBox,BST_UNCHECKED);
                 startupNotice=L"Quick start requires a secondary display and a separate audio output.";
-            }else setting=p.encode();
+            }else{
+                const auto& r=options.crop;
+                quick::Launch profile{p,int(source.screen.right-source.screen.left),int(source.screen.bottom-source.screen.top),
+                    options.fps,options.maxHeight,options.cursor,options.hideTaskbar,int(r.left),int(r.top),int(r.right),int(r.bottom)};
+                setting=profile.encode();
+                if(setting.empty())setting=L"off";
+            }
         }
         if(!chromesetup::save(setting))
             startupNotice=L"Could not save your settings for next time.";
@@ -186,25 +209,38 @@ struct App {
         std::vector<quick::Device> screens,ports;
         for(const auto& m:monitors)screens.push_back({m.path,m.primary});
         for(const auto& d:devices)ports.push_back({d.id,d.main});
-        const auto choice=quick::select(quick::Preset::decode(value),screens,ports);
+        const auto profile=quick::Launch::decode(value);
+        const auto choice=quick::select(profile.devices,screens,ports);
         if(!choice.ok()){
             warning=L"Devices have changed. Check the display and audio output before starting.";
             InvalidateRect(main,nullptr,FALSE);return;
         }
         SendMessageW(screen,CB_SETCURSEL,choice.screen,0);
         SendMessageW(device,CB_SETCURSEL,choice.output,0);
+        const auto& d=monitors[choice.screen];
+        options={bool(profile.cursor),bool(profile.workOnly),profile.fps,profile.limit,
+                 {profile.left,profile.top,profile.right,profile.bottom}};
+        if(!profile.fits(d.screen.right-d.screen.left,d.screen.bottom-d.screen.top)||
+           !options.valid(d.screen,d.work)){
+            warning=L"Display resolution changed. Review the crop in Video settings before you start.";
+            InvalidateRect(main,nullptr,FALSE);return;
+        }
         if(!(GetAsyncKeyState(VK_SHIFT)&0x8000))start();
     }
     TabSession tab;
     bool tabReady=false;
-    bool tabMode() const { return indexOf(mode)==2; }
+    bool tabMode() const { return indexOf(mode)==session::Movie; }
+    bool gameMode() const { return indexOf(mode)==session::Game; }
     void selectMode(){
         const bool one=tabMode();
-        ShowWindow(exclude,one?SW_HIDE:SW_SHOWNA);
+        ShowWindow(exclude,(one||gameMode())?SW_HIDE:SW_SHOWNA);
+        ShowWindow(gameField,gameMode()?SW_SHOWNA:SW_HIDE);
         ShowWindow(quickBox,one?SW_SHOWNA:SW_HIDE);
         if(!live)SetWindowTextW(run,!one?L"Start":tabReady?L"Open LIVE":L"Connect Chrome");
-        SetWindowTextW(tvButton,one?L"Extension…":L"TV Chrome");
-        EnableWindow(tvButton,one?!live:(!monitors.empty() && !tv.pending()));
+        SetWindowTextW(tvButton,one?L"Extension…":gameMode()?L"Choose game…":L"TV Chrome");
+        EnableWindow(tvButton,one?!live:(!monitors.empty() && !tv.pending() && !recovery.waiting));
+        InvalidateRect(movieButton,nullptr,FALSE);
+        InvalidateRect(gameButton,nullptr,FALSE);
         InvalidateRect(main,nullptr,FALSE);
     }
     void extensionSetup(){
@@ -217,23 +253,33 @@ struct App {
         InvalidateRect(main,nullptr,FALSE);
     }
     void silence(){
+        if(probing)return;
         if(tabMode())audio.muteTab();
         else audio.update({});
     }
     LRESULT receive(WPARAM sender,LPARAM data){
         using namespace tabhost;
-        if(!live||!tabMode())return 0;
+        if(!live||!session::keepTab(indexOf(mode),tab.pid,DWORD(sender)))return 0;
         Request req{};
         if(!parse(sender,data,req))return 0;
         const auto now=GetTickCount64();
-        if(tab.expire(now))audio.muteTab();
+        if(tab.expire(now) && tabMode() && !recovery.waiting)audio.muteTab();
         if(!tab.accept(DWORD(sender),req.action==Action::Hello,now))return 0;
         if(req.action==Action::End){
-            audio.muteTab();tab.clear();return 0;
+            if(tabMode()&&!probing)audio.muteTab();
+            tab.clear();if(!tabError)tabReason.clear();return 0;
         }
-        const bool quiet=paused||suspended();
+        const bool quiet=session::tabPaused(indexOf(mode),paused,suspended(),recovery.waiting);
+        // Keep the existing tab connected while Game is active. Its packets
+        // must never switch the process mixer into tab-only mode.
+        if(gameMode()||recovery.waiting){
+            if(req.action==Action::Mute&&req.captureError){tabReason=req.reason;tabError=true;}
+            return static_cast<LRESULT>(Reply::Paused);
+        }
+        if(req.action==Action::Mute){tabReason=req.reason;tabError=req.captureError;signalAt=0;}
+        if(req.action==Action::Hello){tabReason.clear();tabError=false;signalAt=0;}
         if(quiet||req.action==Action::Mute||req.action==Action::Hello)audio.muteTab();
-        else if(req.action==Action::Pcm)audio.tab(req.samples,882);
+        else if(req.action==Action::Pcm){tabReason.clear();tabError=false;audio.tab(req.samples,882);}
         return static_cast<LRESULT>(quiet?Reply::Paused:source.primary?Reply::Primary:Reply::Secondary);
     }
     DWORD identified=0;
@@ -274,8 +320,13 @@ struct App {
         place(device,36,188,572,250,normal); place(exclude,36,340,572,32,normal);
         place(quickBox,36,342,570,29,small);
         place(mode,36,270,375,180,normal); place(tvButton,421,268,187,36,bold);
-        place(trayButton,465,541,155,35,small);
-        place(run,22,593,255,50,bold); place(mute,288,593,206,50,bold); place(help,505,593,117,50,normal);
+        place(gameField,36,340,572,32,normal);
+        place(movieButton,22,395,137,36,bold);
+        place(gameButton,169,395,134,36,bold);
+        place(videoButton,313,395,124,36,bold);
+        place(diagnoseButton,447,395,175,36,bold);
+        place(trayButton,465,588,155,35,small);
+        place(run,22,640,255,50,bold); place(mute,288,640,206,50,bold); place(help,505,640,117,50,normal);
         for(HWND c:{screen,device,mode}) SendMessageW(c,CB_SETITEMHEIGHT,static_cast<WPARAM>(-1),px(26));
         SendMessageW(exclude,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELONG(px(6),px(6)));
         InvalidateRect(main,nullptr,TRUE);
@@ -293,7 +344,8 @@ struct App {
         SendMessageW(mode,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Apps on this display"));
         SendMessageW(mode,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"TV Chrome only"));
         SendMessageW(mode,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"One Chrome tab"));
-        SendMessageW(mode,CB_SETCURSEL,2,0);
+        SendMessageW(mode,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Game only"));
+        SendMessageW(mode,CB_SETCURSEL,session::Movie,0);
         tvButton=create(L"BUTTON",L"TV Chrome",C_TV,BS_OWNERDRAW);
         exclude=create(L"EDIT",L"",C_EXCLUDE,ES_LEFT|ES_AUTOHSCROLL,WS_EX_CLIENTEDGE);
         quickBox=create(L"BUTTON",L"Open LIVE automatically next time",C_QUICK,BS_AUTOCHECKBOX);
@@ -302,6 +354,18 @@ struct App {
         run=create(L"BUTTON",L"Start",C_START,BS_OWNERDRAW);
         mute=create(L"BUTTON",L"Mute stream audio",C_MUTE,BS_OWNERDRAW);
         help=create(L"BUTTON",L"Help",C_INFO,BS_OWNERDRAW);
+        movieButton=create(L"BUTTON",L"Movie",C_MOVIE,BS_OWNERDRAW);
+        gameButton=create(L"BUTTON",L"Game",C_GAME,BS_OWNERDRAW);
+        videoButton=create(L"BUTTON",L"Video…",C_VIDEO,BS_OWNERDRAW);
+        diagnoseButton=create(L"BUTTON",L"Why no audio?",C_DIAG,BS_OWNERDRAW);
+#ifdef SCREENRELAY_DOCS
+        game=L"game.exe";
+#else
+        game=loadGame();
+#endif
+        gameField=create(L"EDIT",game.c_str(),C_NAME,ES_LEFT|ES_AUTOHSCROLL,WS_EX_CLIENTEDGE);
+        SendMessageW(gameField,EM_SETLIMITTEXT,255,0);
+        SendMessageW(gameField,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"Example: Game.exe"));
         trayButton=create(L"BUTTON",L"Move to tray",C_TRAY,BS_OWNERDRAW);
         EnableWindow(trayButton,FALSE);
         EnableWindow(mute,FALSE);
@@ -312,25 +376,19 @@ struct App {
         SetWindowDisplayAffinity(main,0x00000011);
 #endif
     }
-    void load(){
-        if(live) return;
-        int i=indexOf(screen), j=indexOf(device);
-        Text oldScreen=i>=0&&i<int(monitors.size()) ? monitors[i].key : L"";
-        Text oldDevice=j>=0&&j<int(devices.size()) ? devices[j].id : L"";
-        SendMessageW(screen,CB_RESETCONTENT,0,0); SendMessageW(device,CB_RESETCONTENT,0,0);
-        monitors.clear();
-        EnumDisplayMonitors(nullptr,nullptr,addMonitor,reinterpret_cast<LPARAM>(&monitors));
-        std::sort(monitors.begin(),monitors.end(),[](auto& a,auto& b){return a.key<b.key;});
+    static std::vector<Display> enumerate(){
+        std::vector<Display> list;
+        EnumDisplayMonitors(nullptr,nullptr,addMonitor,reinterpret_cast<LPARAM>(&list));
+        std::sort(list.begin(),list.end(),[](auto& a,auto& b){return a.key<b.key;});
         auto friendly=models();
 #ifdef SCREENRELAY_DOCS
         // Only the documentation build uses sample hardware and skips quick start.
-        monitors={{nullptr,{0,0,2560,1440},{},L"",L"DISPLAY1",true,L""},
+        list={{nullptr,{0,0,2560,1440},{},L"",L"DISPLAY1",true,L""},
                   {nullptr,{2560,0,4480,1080},{},L"",L"DISPLAY2",false,L""}};
         friendly={{L"DISPLAY1",{L"Workspace",L"1"}},{L"DISPLAY2",{L"Living Room TV",L"2"}}};
 #endif
-        int picked=-1;
-        for(int k=0;k<int(monitors.size());++k){
-            auto& m=monitors[k]; auto r=m.screen;
+        for(int k=0;k<int(list.size());++k){
+            auto& m=list[k]; auto r=m.screen;
             auto p=m.key.find_last_not_of(L"0123456789");
             Text n=m.key.substr(p+1);
             m.name=L"Display "+(n.empty()?std::to_wstring(k+1):n);
@@ -338,6 +396,19 @@ struct App {
             if(!friendly[m.key].friendly.empty()) m.name+=L"   ·   "+friendly[m.key].friendly;
             m.name+=L"   ·   "+std::to_wstring(r.right-r.left)+L" × "+std::to_wstring(r.bottom-r.top);
             if(m.primary) m.name+=L"   ·   Main";
+        }
+        return list;
+    }
+    void load(){
+        if(live)return;
+        int i=indexOf(screen), j=indexOf(device);
+        Text oldScreen=i>=0&&i<int(monitors.size()) ? monitors[i].key : L"";
+        Text oldDevice=j>=0&&j<int(devices.size()) ? devices[j].id : L"";
+        SendMessageW(screen,CB_RESETCONTENT,0,0); SendMessageW(device,CB_RESETCONTENT,0,0);
+        monitors=enumerate();
+        int picked=-1;
+        for(int k=0;k<int(monitors.size());++k){
+            const auto& m=monitors[k];
             SendMessageW(screen,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(m.name.c_str()));
             if(m.key==oldScreen || (picked==-1&&!m.primary)) picked=k;
         }
@@ -385,6 +456,250 @@ struct App {
             blocked.insert(n);
         }
     }
+    Text loadGame() const {
+        wchar_t value[256]{};DWORD len=sizeof(value);
+        if(RegGetValueW(HKEY_CURRENT_USER,L"Software\\ScreenRelay",L"GameExe",RRF_RT_REG_SZ,
+                       nullptr,value,&len)!=ERROR_SUCCESS)return {};
+        return relay::gameName(value);
+    }
+    void saveGame(){
+        if(game.empty())return;
+        if(RegSetKeyValueW(HKEY_CURRENT_USER,L"Software\\ScreenRelay",L"GameExe",REG_SZ,
+                           game.c_str(),DWORD((game.size()+1)*sizeof(wchar_t)))!=ERROR_SUCCESS)
+            warning=L"Could not save your game for next time.";
+    }
+    bool readGame(){
+        wchar_t value[256]{};
+        GetWindowTextW(gameField,value,256);
+        game=relay::gameName(value);
+        return !game.empty();
+    }
+    void configureVideo(){
+        int k=indexOf(screen);
+        if(live||changing||k<0||k>=int(monitors.size()))return;
+        const auto display=monitors[k];
+        const auto generation=displayGeneration;
+        auto requested=options;
+        changing=true;
+        const bool ok=requested.edit(instance,main,display.screen,display.work);
+        changing=false;
+        if(ok && generation==displayGeneration){
+            options=requested;
+            InvalidateRect(main,nullptr,FALSE);
+        }
+    }
+    void chooseGame(){
+        if(!gameMode() || changing || recovery.waiting)return;
+        int k=indexOf(screen);
+        if(k<0 || k>=int(monitors.size()))return;
+        const auto generation=displayGeneration;
+        const auto open=gameChoices(live?source.handle:monitors[k].handle);
+        if(open.empty()){
+            MessageBoxW(main,L"Open the game on the shared display first. You can also type its EXE name before starting LIVE.",L"Choose game",MB_ICONINFORMATION);return;
+        }
+        auto popup=CreatePopupMenu();if(!popup)return;
+        UINT id=0;
+        for(auto name:open){
+            for(auto pos=name.find(L'&');pos!=Text::npos;pos=name.find(L'&',pos+2))
+                name.insert(pos,1,L'&');
+            AppendMenuW(popup,MF_STRING,++id,name.c_str());
+        }
+        RECT r{};GetWindowRect(tvButton,&r);
+        changing=true;
+        UINT selected=TrackPopupMenuEx(popup,TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_NONOTIFY,
+                                       r.left,r.bottom,main,nullptr);
+        changing=false;
+        DestroyMenu(popup);
+        if(!main||!selected||selected>open.size()||generation!=displayGeneration||!gameMode())return;
+        if(live){audio.stop();plan={};signalAt=0;}
+        game=*std::next(open.begin(),int(selected)-1);
+        SetWindowTextW(gameField,game.c_str());saveGame();
+        if(live && !recovery.waiting)startSound();
+        InvalidateRect(main,nullptr,FALSE);
+    }
+    void startSound(bool reuseOutput=false){
+        scanStart=GetTickCount64();signalAt=0;scannerOK=false;plan={};
+        if(!tabMode())tracker.start();
+        if(!reuseOutput)audio.start(endpoint);
+        probing=false;
+        if(tabMode())audio.muteTab();
+    }
+    void preset(int target){
+        if(!main||changing||checking||(target!=session::Movie&&target!=session::Game))return;
+        if(live && target==session::Movie && (!tabReady||monitors.size()!=2)){
+            // Never leave process audio running after a request to isolate a tab.
+            if(!paused)toggle();
+            settings();
+            MessageBoxW(main,L"Stream audio is muted. Stop LIVE, connect the Chrome extension and use two displays in Extend mode.",L"Movie preset",MB_ICONINFORMATION);
+            return;
+        }
+        if(live && indexOf(mode)!=target){
+            silence();audio.stop();probing=false;tracker.stop();plan={};scannerOK=false;signalAt=0;
+            if(!tabError)tabReason.clear();
+        }else if(indexOf(mode)==target){
+            if(live && gameMode() && game.empty())settings();
+            return;
+        }
+        SendMessageW(mode,CB_SETCURSEL,target,0);
+        cancelMove();
+        if(!live)return;
+        if(gameMode()){readGame();saveGame();}
+        if(!recovery.waiting)startSound();
+        if(gameMode()&&game.empty())settings();
+        InvalidateRect(main,nullptr,FALSE);
+    }
+    void standby(Text reason){
+        if(!live)return;
+        if(!original.valid()){
+            stop(reason+L" Select the display and output again.");
+            const auto prior=warning;
+            load();if(warning.empty())warning=prior;
+            return;
+        }
+        const bool first=!recovery.waiting;
+        if(probing){audio.stop();probing=false;}
+        recovery.begin(GetTickCount64());
+        waitingReason=std::move(reason);
+        if(first){
+            silence();
+            if(!video.standby(live)){stop(L"Could not clear the video. Restart LIVE.");return;}
+            audio.stop();tracker.stop();plan={};signalAt=0;scannerOK=false;
+            tray.update(true);
+        }
+        selectMode();
+    }
+    void updateChoices(std::vector<Display> current,std::vector<Output> ports,int d,int j){
+        monitors=std::move(current);devices=std::move(ports);
+        SendMessageW(screen,CB_RESETCONTENT,0,0);
+        for(const auto& item:monitors)
+            SendMessageW(screen,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(item.name.c_str()));
+        SendMessageW(screen,CB_SETCURSEL,d,0);
+        SendMessageW(device,CB_RESETCONTENT,0,0);
+        for(const auto& item:devices)
+            SendMessageW(device,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(item.label.c_str()));
+        SendMessageW(device,CB_SETCURSEL,j,0);
+    }
+    void inspectDevices(){
+        if(!live||checking||!original.valid()||(recovery.waiting&&GetTickCount64()<recovery.next))return;
+        checking=true;
+        const auto generation=displayGeneration;
+        auto current=enumerate();auto ports=outputs();
+        checking=false;
+        if(!live || generation!=displayGeneration)return;
+        std::vector<quick::Device> displays,audioPorts;
+        for(const auto& m:current)displays.push_back({m.path,m.primary});
+        for(const auto& d:ports)audioPorts.push_back({d.id,d.main});
+        const auto m=session::identify(original,displays,audioPorts);
+        const auto now=GetTickCount64();
+        if(!recovery.waiting){
+            if(!m.ok()){standby(m.message());return;}
+            const auto& d=current[m.display];
+            if(source.handle!=d.handle || !EqualRect(&source.screen,&d.screen) ||
+               (options.hideTaskbar&&!EqualRect(&source.work,&d.work))){
+                standby(L"Display geometry changed. Rechecking the original devices.");return;
+            }
+            recovery.reset(now);return;
+        }
+        auto wait=[&](Text reason){
+            if(probing){audio.stop();probing=false;}
+            waitingReason=std::move(reason);
+            recovery.candidate.clear();recovery.next=now+1200;
+            InvalidateRect(main,nullptr,FALSE);
+        };
+        if(!m.ok()){wait(m.message());return;}
+        const auto& d=current[m.display];
+        if(!options.valid(d.screen,d.work)){
+            wait(L"The selected area no longer fits. Stop LIVE and check Video settings.");return;
+        }
+        if(options.crop.right && (d.screen.right-d.screen.left!=source.screen.right-source.screen.left ||
+            d.screen.bottom-d.screen.top!=source.screen.bottom-source.screen.top)){
+            wait(L"Restore the original resolution or stop LIVE to choose a new area.");return;
+        }
+        RECT liveRect{},overlap{};
+        if(!GetWindowRect(live,&liveRect)||IsIconic(live)||
+           (IntersectRect(&overlap,&liveRect,&d.screen) && overlap.right-overlap.left>16 && overlap.bottom-overlap.top>16)){
+            wait(L"Restore LIVE on the main display to continue.");return;
+        }
+        auto signature=std::to_wstring(reinterpret_cast<UINT_PTR>(d.handle))+L"/"+d.key;
+        for(auto v:{d.screen.left,d.screen.top,d.screen.right,d.screen.bottom,
+                    d.work.left,d.work.top,d.work.right,d.work.bottom})
+            signature+=L"/"+std::to_wstring(v);
+        if(!recovery.ready(now,signature)){
+            waitingReason=L"Original devices detected. Checking the display layout…";
+            InvalidateRect(main,nullptr,FALSE);return;
+        }
+        // Open the exact spare endpoint in silence first. A listed endpoint
+        // can still be unavailable, for example during exclusive playback.
+        if(!probing){
+            audio.start(endpoint);probing=true;
+            waitingReason=L"Checking the spare audio output…";
+            recovery.next=now+350;
+            InvalidateRect(main,nullptr,FALSE);return;
+        }
+        if(audio.failed()){wait(audio.error());return;}
+        if(!audio.outputReady())return;
+        if(!video.start(live,d.handle)){
+            if(!video.standby(live)){stop(L"Video is unavailable. Restart LIVE.");return;}
+            wait(L"Waiting for Windows to make the display available.");return;
+        }
+        source=d;
+        updateChoices(std::move(current),std::move(ports),m.display,m.endpoint);
+        recovery.reset(now);waitingReason.clear();
+        if(!tabError)tabReason.clear();
+        startSound(true);tray.update(paused);selectMode();
+    }
+    void scanNow(){
+        if(!live){load();return;}
+        if(!original.valid()){
+            if(!tabMode()){audio.update({});tracker.start();plan={};}
+            return;
+        }
+        if(!recovery.waiting)recovery.next=0;
+        inspectDevices();
+        if(live && !recovery.waiting && !tabMode()){
+            audio.update({});tracker.start();plan={};scannerOK=false;scanStart=GetTickCount64();
+        }
+    }
+    Text diagnosis() const {
+        using session::Signal;
+        session::AudioStatus status;
+        status.live=live!=nullptr;status.waiting=recovery.waiting;status.muted=paused;
+        status.minimized=live&&suspended();status.hasTab=tab.pid!=0||tabError;
+        status.tabBlocked=!tabReason.empty();status.hasGame=!game.empty();
+        status.scanning=!scannerOK;status.mixed=!plan.mixed.empty();status.eligible=!plan.roots.empty();
+        status.connected=audio.live()>0;status.signal=signalAt && GetTickCount64()-signalAt<=1800;
+        status.mode=indexOf(mode);
+        const auto error=audio.error();
+        if(!error.empty()&&!paused&&!recovery.waiting)return error+L"\nCheck the selected output and click Scan now.";
+        switch(status.state()){
+            case Signal::Waiting:return waitingReason;
+            case Signal::Stopped:
+                if(!warning.empty())return warning;
+                if(tabMode()&&!tabReady)return L"Connect the Chrome extension, then open LIVE. If you already installed it, reload its card in chrome://extensions.";
+                return L"Capture is stopped. Start LIVE to check the audio signal.";
+            case Signal::Muted:return L"Stream audio is muted. Click Unmute stream audio or press Ctrl + Shift + F9.";
+            case Signal::Minimized:return L"Restore LIVE. Use the tray button to keep capture running.";
+            case Signal::NoTab:return L"No Chrome tab is connected. Press Ctrl + Shift + Y in your movie tab. Check chrome://extensions/shortcuts if the shortcut is taken.";
+            case Signal::TabBlocked:return tabReason;
+            case Signal::NoGame:return L"Click Choose game and select a game window on the shared display.";
+            case Signal::Scanning:return L"Waiting for Windows audio sessions. Click Scan now to refresh.";
+            case Signal::Conflict:return gameMode()?L"The game has overlapping instances, windows on different screens or a separate helper process. ScreenRelay has muted it to avoid sharing unrelated audio.":L"Windows span displays or are minimized. Keep the app on the shared display only.";
+            case Signal::NoSource:
+                if(gameMode()){
+                    const auto choices=gameChoices(source.handle);
+                    return !choices.count(game)?L"Restore "+game+L" on the shared display.":game+L" has no eligible audio session. Play a sound in the game and check the Windows volume mixer.";
+                }
+                return tvOnly()?L"Open TV Chrome on the shared display and play audio.":L"No eligible app is playing audio. Check the shared display and the Always mute list.";
+            case Signal::Connecting:return L"Waiting for sound. Start playback and check that your source is on the shared display.";
+            case Signal::Quiet:return L"The source is connected but no recent audio was detected. Check playback and the volume in the selected tab or app.";
+            case Signal::Present:return L"ScreenRelay detected audio recently. If your viewers hear silence, check the LIVE stream sound in Discord and the volume mixer in Windows.";
+        }
+        return {};
+    }
+    void diagnose(){
+        auto note=diagnosis()+L"\n\nIn Discord, share Applications → ScreenRelay LIVE with sound enabled. The microphone is controlled separately.";
+        MessageBoxW(main,note.c_str(),L"ScreenRelay   •   Why no audio?",MB_OK|MB_ICONINFORMATION);
+    }
     void openTV(){
         int i=indexOf(screen);
         if(changing || tv.pending() || i<0 || i>=int(monitors.size()))return;
@@ -419,6 +734,12 @@ struct App {
         if(live||changing) return;
         int i=indexOf(screen), j=indexOf(device);
         if(i<0 || j<0 || indexOf(mode)<0 || i>=int(monitors.size()) || j>=int(devices.size()) || monitors.size()<2) return;
+        if(!options.valid(monitors[i].screen,monitors[i].work)){
+            MessageBoxW(main,L"Check the capture rectangle in Video settings before starting.",L"ScreenRelay",MB_ICONWARNING);return;
+        }
+        if(gameMode() && !readGame()){
+            MessageBoxW(main,L"Click Choose game or enter one game EXE name.",L"Game preset",MB_ICONINFORMATION);return;
+        }
         if(tabMode() && monitors.size()!=2){
             MessageBoxW(main,L"One Chrome tab requires exactly two active displays in Extend mode.",L"ScreenRelay",MB_ICONINFORMATION);return;
         }
@@ -439,18 +760,34 @@ struct App {
         Text confirm=L"ScreenRelay will play a copy of the audio through\n\n"+dest.label+L"\n\n";
         if(dest.main) confirm+=L"This is your default output. You may hear an echo. Choose an unused HDMI or DisplayPort output to avoid it.\n\n";
         else confirm+=L"If this display has speakers, turn them down using the display controls. Keep ScreenRelay unmuted in Windows.\n\n";
-        if(tabMode())confirm+=L"Viewers will see the entire display. Press Ctrl + Shift + Y on the movie tab to share its audio.\n\n";
-        if(tvOnly())confirm+=L"Viewers will see the entire display and may hear all tabs in the separate TV Chrome profile.\n\n";
+        if(gameMode())confirm+=L"Only audio from "+game+L" on the shared display will be included.\n\n";
+        if(tabMode())confirm+=L"Press Ctrl + Shift + Y on the movie tab to share its audio.\n\n";
+        if(tvOnly())confirm+=L"Viewers may hear all tabs in the separate TV Chrome profile.\n\n";
         confirm+=L"Start capture?";
         if((!tabMode()||dest.main||source.primary) && MessageBoxW(main,confirm.c_str(),L"ScreenRelay   •   Check audio output",
              MB_OKCANCEL|MB_ICONINFORMATION|(dest.main?MB_DEFBUTTON2:0))!=IDOK){changing=false;return;}
         changing=false;
         if(!IsWindow(main) || generation!=displayGeneration)return;
+        const auto freshDisplays=enumerate();
+        const auto freshOutputs=outputs();
+        bool sameDisplay=freshDisplays.size()==monitors.size() &&
+            std::count_if(freshDisplays.begin(),freshDisplays.end(),[&](const Display& d){
+                return d.handle==source.handle && d.key==source.key && d.path==source.path &&
+                    d.primary==source.primary && EqualRect(&d.screen,&source.screen) && EqualRect(&d.work,&source.work);
+            })==1;
+        bool sameOutput=std::count_if(freshOutputs.begin(),freshOutputs.end(),[&](const Output& d){
+            return d.id==dest.id && d.main==dest.main;
+        })==1;
+        if(!main||displayGeneration!=generation)return;
+        if(!sameDisplay||!sameOutput){
+            load();warning=L"Devices changed. Check your display and output, then start again.";
+            InvalidateRect(main,nullptr,FALSE);return;
+        }
         auto other=std::find_if(monitors.begin(),monitors.end(),[&](const Display& d){return d.handle!=source.handle&&d.primary;});
         if(other==monitors.end()) other=std::find_if(monitors.begin(),monitors.end(),[&](const Display& d){return d.handle!=source.handle;});
         if(other==monitors.end()){load();return;}
-        auto a=other->work; auto b=source.screen;
-        double scale=std::min({1.0,1920./(b.right-b.left),1080./(b.bottom-b.top),
+        auto a=other->work; auto b=options.bounds(source.screen,source.work);
+        double scale=std::min({1.0,(options.maxHeight*16./9.)/(b.right-b.left),double(options.maxHeight)/(b.bottom-b.top),
               (a.right-a.left-50.)/(b.right-b.left),(a.bottom-a.top-100.)/(b.bottom-b.top)});
         RECT q{0,0,LONG(scale*(b.right-b.left)),LONG(scale*(b.bottom-b.top))};
         AdjustWindowRectExForDpi(&q,liveStyle,FALSE,WS_EX_APPWINDOW,GetDpiForWindow(main));
@@ -460,19 +797,26 @@ struct App {
                               nullptr,nullptr,instance,nullptr);
         if(!live) {stop(L"Could not open the LIVE window.");return;}
         ShowWindow(live,SW_SHOWNOACTIVATE);
+        video.configure(options.cursor,options.hideTaskbar,options.crop);
         if(!video.start(live,source.handle)){stop(L"Windows could not capture this display.");return;}
         SetWindowPos(live,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         getBlocked(); warning.clear(); paused=false; scanStart=GetTickCount64();
-        tab.clear();
-        if(!tabMode())tracker.start();
-        audio.start(dest.id);
-        if(tabMode()){audio.muteTab();EnableWindow(tvButton,FALSE);}
-        for(HWND c:{screen,device,refresh,exclude,mode}) EnableWindow(c,FALSE);
+        endpoint=dest.id;
+        original=(!source.primary&&!dest.main&&monitors.size()==2)?quick::Preset{source.path,dest.id}:quick::Preset{};
+        recovery.reset(GetTickCount64());
+        tab.clear();tabReason.clear();tabError=false;
+        if(gameMode())saveGame();
+        startSound();
+        for(HWND c:{screen,device,exclude,mode,gameField,videoButton})EnableWindow(c,FALSE);
+        SetWindowTextW(refresh,L"Scan now");
+        if(tabMode())EnableWindow(tvButton,FALSE);
         EnableWindow(mute,TRUE); SetWindowTextW(run,L"Stop");
         registered=!!RegisterHotKey(main,1,MOD_CONTROL|MOD_SHIFT|MOD_NOREPEAT,VK_F9);
         trayHotkey=!!RegisterHotKey(main,2,MOD_CONTROL|MOD_SHIFT|MOD_NOREPEAT,VK_F10);
+        movieKey=!!RegisterHotKey(main,3,MOD_CONTROL|MOD_SHIFT|MOD_NOREPEAT,VK_F7);
+        gameKey=!!RegisterHotKey(main,4,MOD_CONTROL|MOD_SHIFT|MOD_NOREPEAT,VK_F8);
         EnableWindow(trayButton,TRUE);trayStatus();
-        if(!SetTimer(main,1,33,nullptr) || !SetTimer(main,2,90,nullptr)){
+        if(!SetTimer(main,1,options.ms(),nullptr) || !SetTimer(main,2,90,nullptr)){
             stop(L"Could not start the display refresh timer.");return;
         }
         if(tabMode()){
@@ -490,6 +834,11 @@ struct App {
         if(registered) UnregisterHotKey(main,1);
         if(trayHotkey)UnregisterHotKey(main,2);
         trayHotkey=false;
+        if(movieKey)UnregisterHotKey(main,3);
+        if(gameKey)UnregisterHotKey(main,4);
+        movieKey=gameKey=false;
+        bool reload=recovery.waiting;probing=false;
+        recovery={}; original={};endpoint.clear();tabReason.clear();waitingReason.clear();tabError=false;
         bool inTray=tray.active();
         tray.forget();
         EnableWindow(trayButton,FALSE);trayStatus();
@@ -498,10 +847,12 @@ struct App {
         tab.clear(); silence(); audio.stop(); video.stop();
         if(old) DestroyWindow(old);
         tracker.stop(); plan={}; paused=false; scannerOK=false; identified=0;
-        warning=std::move(reason);
+        if(reload)load();
+        if(!reload || !reason.empty())warning=std::move(reason);
         if((!warning.empty() && IsIconic(main)) || (inTray && !IsWindowVisible(main)))
             ShowWindow(main,SW_RESTORE);
-        for(HWND c:{screen,device,refresh,exclude,mode}) EnableWindow(c,TRUE);
+        for(HWND c:{screen,device,refresh,exclude,mode,gameField,videoButton})EnableWindow(c,TRUE);
+        SetWindowTextW(refresh,L"Refresh");
         selectMode();
         EnableWindow(mute,FALSE);
         SetWindowTextW(mute,L"Mute stream audio");
@@ -510,9 +861,9 @@ struct App {
     void toggle(){
         if(!live) return;
         paused=!paused;
-        if(paused) {silence(); plan={};}
+        if(paused) {silence(); plan={};signalAt=0;}
         SetWindowTextW(mute,paused?L"Unmute stream audio":L"Mute stream audio");
-        tray.update(paused);
+        tray.update(paused||recovery.waiting);
         InvalidateRect(main,nullptr,FALSE);
     }
     void timer(WPARAM id){
@@ -530,7 +881,12 @@ struct App {
         }
         if(!live) return;
         if(id==1){
-            if(audio.failed()){stop(audio.error());return;}
+            if(recovery.waiting){
+                video.tick();
+                if(video.failed())stop(L"Video is unavailable. Restart LIVE.");
+                return;
+            }
+            if(audio.failed()){standby(audio.error());return;}
             if(IsIconic(live)){
                 if(tray.active()){
                     if(!trayBusy&&!tray.recoverMinimized())restoreLive();
@@ -541,11 +897,17 @@ struct App {
             if(IntersectRect(&common,&r,&source.screen) && common.right-common.left>16 && common.bottom-common.top>16) {
                 stop(L"LIVE is on the shared display. Restart capture from the other display.");return;
             }
-            video.tick(); if(video.failed())stop(L"Display unavailable. Refresh the device list.");
+            video.tick();if(video.failed())standby(L"Display capture interrupted. Checking the original devices.");
         }else if(id==2){
-            if(tabMode()){
-                if(tab.expire(GetTickCount64()))audio.muteTab();
-            }else{
+            const auto now=GetTickCount64();
+            if(tab.expire(now)){
+                if(tabMode()&&!probing)audio.muteTab();
+                tabError=false;tabReason.clear();
+            }
+            if(now>=recovery.next && (original.valid()||recovery.waiting))inspectDevices();
+            if(!live||recovery.waiting)return;
+            if(audio.peak()>0)signalAt=now;
+            if(!tabMode()){
                 auto s=tracker.latest(); scannerOK=s&&s->ok;
                 if(!paused && !suspended() && scannerOK){
                     if(tvOnly()){
@@ -555,13 +917,14 @@ struct App {
                         if(identified && relay::below(*s,identified,GetCurrentProcessId())){
                             stop(L"Audio would be duplicated. Restart ScreenRelay separately from Chrome.");return;
                         }
-                    } else if(indexOf(mode)==0) plan=relay::route(*s,windowsOn(source.handle),GetCurrentProcessId(),blocked);
+                    }else if(gameMode())plan=relay::routeGame(*s,windowsOn(source.handle),GetCurrentProcessId(),game);
+                    else if(indexOf(mode)==0) plan=relay::route(*s,windowsOn(source.handle),GetCurrentProcessId(),blocked);
                     else plan={};
                 }else plan={};
                 audio.update(std::vector<DWORD>(plan.roots.begin(),plan.roots.end()));
             }
             if(IsWindowVisible(main)&&!IsIconic(main)){
-                auto region=rect(20,388,605,196);
+                auto region=rect(20,435,605,196);
                 InvalidateRect(main,&region,FALSE);
             }
         }
@@ -574,6 +937,7 @@ struct App {
         colorRect(dc,r,(item->CtlID==C_REFRESH || item->CtlID==C_TV) ? white:paper);
         auto bg=primary?(live?red:blue):RGB(221,231,242);
         if(item->CtlID==C_TV)bg=RGB(173,239,218);
+        if((item->CtlID==C_MOVIE && tabMode())||(item->CtlID==C_GAME && gameMode()))bg=RGB(173,239,218);
         if(pressed) bg=primary?navy:RGB(203,216,231);
         if(!active) bg=RGB(232,237,242);
         colorRect(dc,r,bg,12);
@@ -594,8 +958,8 @@ struct App {
         DrawIconEx(dc,px(17),px(9),icon,px(54),px(54),0,nullptr,DI_NORMAL);
         label(dc,L"ScreenRelay",rect(78,9,230,32),heading,white);
         label(dc,L"Display sharing for Discord",rect(79,40,360,22),small,RGB(192,208,226));
-        label(dc,!live?L"Ready":paused?L"Audio muted":L"Capturing",
-              rect(401,15,218,40),bold,!live?white:paused?RGB(255,215,141):green,DT_RIGHT);
+        label(dc,!live?L"Ready":recovery.waiting?L"Reconnecting…":paused?L"Audio muted":L"Capturing",
+              rect(401,15,218,40),bold,!live?white:(paused||recovery.waiting)?RGB(255,215,141):green,DT_RIGHT);
         colorRect(dc,rect(21,83,602,301),white,16);
         label(dc,L"Display to share",rect(36,87,570,26),bold,navy);
         label(dc,L"Spare audio output",rect(36,157,570,26),bold,navy);
@@ -608,32 +972,41 @@ struct App {
         if(tabMode()){
             label(dc,tabReady?L"Press Ctrl + Shift + Y once on the movie tab.":L"Connect the extension to your usual Chrome profile.",
                   rect(36,309,575,30),bold,navy);
+        }else if(gameMode()){
+            label(dc,L"Game EXE",rect(36,306,134,29),bold,navy);
+            label(dc,live?L"Only this app can send audio. Use Choose game to change it.":L"Choose a window on the shared display or type its EXE name.",rect(152,306,453,29),small,muted);
         }else{
             label(dc,L"Always mute",rect(36,306,154,29),bold,navy);
             label(dc,L"Separate EXE names with commas. Discord is excluded.",rect(182,306,425,29),small,muted);
         }
-        colorRect(dc,rect(21,397,602,106),white,16);
-        label(dc,L"Stream audio",rect(36,403,197,26),bold,navy);
+        colorRect(dc,rect(21,444,602,106),white,16);
+        label(dc,L"Stream audio",rect(36,450,197,26),bold,navy);
         int level=paused?0:audio.peak();
-        for(int k=0;k<32;++k) colorRect(dc,rect(257+11*k,412,8,11),
+        for(int k=0;k<32;++k) colorRect(dc,rect(257+11*k,459,8,11),
             level*32>100*k?(k>28?RGB(231,143,41):RGB(22,164,132)):RGB(221,230,238),3);
         Text sources=combine(plan.selected), detail=warning;
         bool problem=!warning.empty();
         if(!live && tabMode()) sources=tabReady?L"Open LIVE, then press Ctrl + Shift + Y on a Chrome tab.":L"The Chrome extension is built into ScreenRelay.";
+        else if(!live && gameMode())sources=L"Only the selected game on the shared display will be heard.";
+        else if(recovery.waiting)sources=L"Capture paused. Waiting for the original devices.";
         else if(!live && tv.pending()) sources=L"Opening TV Chrome…";
         else if(!live && tvOnly() && identified) sources=L"TV Chrome is open. Play a video and click Start.";
         else if(!live) sources=tvOnly()?L"Click TV Chrome and open a video in the new window.":L"Move an app to the shared display to include its audio.";
         else if(paused) sources=L"Stream audio is muted. Discord controls your mic separately.";
         else if(IsIconic(live)) sources=L"Restore ScreenRelay LIVE to resume.";
+        else if(tabMode() && !tabReason.empty() && (tab.pid||tabError))sources=tabReason;
         else if(tabMode()) sources=!tab.pid?L"Press Ctrl + Shift + Y on the movie tab to share its audio.":
             !audio.live()?L"Tab selected. Keep it active on the shared display.":L"Chrome   ·   Sharing audio from one tab";
         else if(!scannerOK) sources=L"Looking for active audio sessions…";
         else if(tvOnly() && tv.pending()) sources=L"Opening TV Chrome on the selected display…";
         else if(tvOnly() && !identified) sources=L"Browser not found. Click TV Chrome.";
         else if(tvOnly() && sources.empty()) sources=L"Muted. Check the TV Chrome window on the shared display.";
+        else if(gameMode()&&game.empty())sources=L"Click Choose game to select a running game.";
+        else if(gameMode()&&sources.empty())sources=L"Waiting for "+game+L" on the shared display.";
         else if(sources.empty()) sources=L"No eligible apps are playing audio.";
         else if(!audio.live()) sources=L"Connecting   ·   "+sources;
-        if(live){
+        if(recovery.waiting){detail=waitingReason;problem=true;}
+        else if(live){
             auto err=audio.error();
             if(!err.empty()){detail=err;problem=true;}
             else if(tabMode() && !startupNotice.empty() && !tab.pid){detail=startupNotice;problem=true;}
@@ -644,7 +1017,8 @@ struct App {
             else if(!scannerOK && GetTickCount64()-scanStart>2500) {
                 detail=L"No audio data. Check your devices and restart capture."; problem=true;
             }else if(!plan.mixed.empty()){
-                if(tvOnly()) detail=L"Keep one TV Chrome window on the TV. Other profiles are excluded.";
+                if(gameMode())detail=L"Multiple windows or processes. Close extra instances and retry.";
+                else if(tvOnly()) detail=L"Keep one TV Chrome window on the TV. Other profiles are excluded.";
                 else if(plan.mixed.count(L"chrome.exe")) detail=L"Chrome spans multiple displays. Use TV Chrome to isolate its audio.";
                 else detail=L"Windows on different displays or minimized. Muted — "+combine(plan.mixed);
                 problem=true;
@@ -654,24 +1028,29 @@ struct App {
                 detail=Text(video.status())+L"    •    Sources  ·  "+std::to_wstring(audio.live());
                 if(registered) detail+=L"    •    Ctrl + Shift + F9   —   Toggle audio";
             }
-        }else if(detail.empty() && tabMode()) detail=tabReady?L"Viewers see the entire display and hear only the selected tab on it.":L"Keep your Chrome profile and Windows audio settings as they are.";
+        }else if(detail.empty() && tabMode()) detail=tabReady?L"Only the selected tab on the shared display sends audio.":L"Keep your Chrome profile and Windows audio settings as they are.";
+        else if(detail.empty() && gameMode())detail=L"Move the game off this display to mute it. Other apps stay private.";
         else if(detail.empty()) detail=tvOnly()?L"All tabs in the separate TV Chrome profile may be heard.":L"Apps with windows on different displays are muted.";
-        label(dc,sources,rect(36,431,576,31),normal,blue);
-        label(dc,detail,rect(36,463,570,30),small,problem?red:muted);
+
+        if(!live && warning.empty() && (options.crop.right||options.hideTaskbar))
+            detail=L"Custom video area enabled. Check Video settings before sharing.";
+        label(dc,sources,rect(36,478,576,31),normal,blue);
+        label(dc,detail,rect(36,510,570,30),small,problem?red:muted);
         label(dc,L"Discord   →   Share Your Screen   →   Applications   →   ScreenRelay LIVE",
-              rect(25,513,601,30),bold,navy);
+              rect(25,560,601,30),bold,navy);
         label(dc,!live?L"Start sharing LIVE in Discord before minimizing it.":
               trayHotkey?L"Ctrl + Shift + F10   •   Move LIVE to the tray or restore it":
                          L"After starting the stream in Discord, minimize LIVE.",
-              rect(25,543,435,29),small,muted);
+              rect(25,590,435,29),small,muted);
         BitBlt(dst,0,0,px(W),px(H),dc,0,0,SRCCOPY);
         SelectObject(dc,old); DeleteObject(bitmap); DeleteDC(dc); if(!target) EndPaint(main,&p);
     }
     void info(){
         MessageBoxW(main,
+         L"Movie and Game keep LIVE open. Use Ctrl + Shift + F7 for Movie and Ctrl + Shift + F8 for Game. Click Choose game to select its EXE on the shared display. Why no audio? checks the current sound path.\n\n"
          L"1. Select the TV and an unused audio output for the stream. Keep your headphones as the Windows default.\n\n"
          L"2. Connect the extension once. Click Open LIVE. On the existing movie tab, press Ctrl + Shift + Y. No reload is needed. Check chrome://extensions/shortcuts if the shortcut is taken.\n\n"
-         L"3. In Discord, share Applications → ScreenRelay LIVE with sound. Viewers can see the entire TV, including notifications. Once sharing starts, minimize LIVE. Click its tray icon to restore it if the picture freezes.\n\n"
+         L"3. In Discord, share Applications → ScreenRelay LIVE with sound. Viewers see the shared area, including notifications. Once sharing starts, minimize LIVE. Click its tray icon to restore it if the picture freezes.\n\n"
          L"4. Play other videos in the same tab. Switching tabs or moving it to the other display mutes the stream. Press the shortcut again on the selected tab to release it. Discord controls your microphone separately.\n\n"
          L"Clear the automatic launch checkbox in Settings to disable quick start. Hold Shift while launching ScreenRelay to skip it once.\n\n"
          L"Other modes let you share audio from apps on a display or a separate TV Chrome profile.",
@@ -725,7 +1104,10 @@ LRESULT CALLBACK mainProc(HWND h,UINT msg,WPARAM wp,LPARAM lp) {
         case WM_ERASEBKGND: return 1;
         case WM_DRAWITEM: app.drawButton(reinterpret_cast<DRAWITEMSTRUCT*>(lp));return TRUE;
         case WM_TIMER: app.timer(wp);return 0;
-        case WM_HOTKEY: if(wp==1)app.toggle();else if(wp==2)app.toggleTray();return 0;
+        case WM_HOTKEY:
+            if(wp==1)app.toggle();else if(wp==2)app.toggleTray();
+            else if(wp==3)app.preset(session::Movie);else if(wp==4)app.preset(session::Game);
+            return 0;
         case WM_CTLCOLORSTATIC:
         case WM_CTLCOLORBTN:
             if(reinterpret_cast<HWND>(lp)==app.quickBox){
@@ -741,8 +1123,12 @@ LRESULT CALLBACK mainProc(HWND h,UINT msg,WPARAM wp,LPARAM lp) {
                     case C_MUTE: app.toggle();break;
                     case C_TRAY: app.toggleTray();break;
                     case C_QUICK: app.remember();InvalidateRect(h,nullptr,FALSE);break;
-                    case C_TV: if(app.tabMode())app.extensionSetup();else app.openTV();break;
-                    case C_REFRESH: app.load();break;
+                    case C_TV: if(app.tabMode())app.extensionSetup();else if(app.gameMode())app.chooseGame();else app.openTV();break;
+                    case C_MOVIE: app.preset(session::Movie);break;
+                    case C_GAME: app.preset(session::Game);break;
+                    case C_VIDEO: app.configureVideo();break;
+                    case C_DIAG: app.diagnose();break;
+                    case C_REFRESH: app.scanNow();break;
                     case C_INFO: app.info();break;
                 }
             }else if(HIWORD(wp)==CBN_SELCHANGE){
@@ -755,14 +1141,13 @@ LRESULT CALLBACK mainProc(HWND h,UINT msg,WPARAM wp,LPARAM lp) {
             ++app.displayGeneration;
             if(app.main && app.screen) {
                 app.cancelMove();
-                bool was=app.live!=nullptr;
-                if(was) app.stop();
-                app.load();
-                if(was){
-                    app.warning=L"Your display layout changed. Select the display again.";
-                    if(IsIconic(h))ShowWindow(h,SW_RESTORE);
-                }
+                if(app.live)app.standby(L"Display layout changed. Waiting for the original display and output.");
+                else app.load();
             }return 0;
+        case WM_DEVICECHANGE:
+            if(app.recovery.waiting)app.standby(L"Checking the original devices…");
+            else app.recovery.next=0;
+            break;
         case WM_DPICHANGED: {
             auto r=reinterpret_cast<RECT*>(lp);dpi=HIWORD(wp);
             if(app.main && app.screen) app.layout(false,r->left,r->top);

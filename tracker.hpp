@@ -22,3 +22,5 @@ public:
     ~Tracker() { stop(); }
     std::shared_ptr<const relay::Snapshot> latest();
 };
+
+std::set<relay::Name> gameChoices(HMONITOR target);

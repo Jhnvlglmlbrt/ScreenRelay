@@ -6,7 +6,7 @@
 class LiveTray {
 public:
     static constexpr UINT notify=WM_APP+86;
-    enum Command { Nothing=0, Open, Settings, Audio, Alternate, Stop, Exit };
+    enum Command { Nothing=0, Open, Settings, Audio, Alternate, Movie, Game, Diagnose, Scan, Stop, Exit };
     bool active() const { return method!=Shown; }
     bool atEdge() const { return method==Edge; }
     bool enter(HWND owner, HWND preview, HICON image, HMONITOR shared, bool muted, bool edge);

@@ -3,6 +3,19 @@
 const NATIVE = 'com.screenrelay.tab';
 const IDLE = 'Share this tab’s audio (Ctrl+Shift+Y)';
 const PERIOD = 180, FRESH = 550, MAX_AUDIO = 4;
+// Only these fixed codes cross the native bridge. Chrome errors, tab titles
+// and URLs are never included in the diagnostic channel.
+const waitMessages = Object.freeze({
+  MOVED: 'Move most of the window onto the selected display',
+  INACTIVE: 'Another tab is active in this window',
+  MINIMIZED: 'Restore the minimized Chrome window',
+  LOADING: 'Waiting for the selected tab to load',
+  PAUSED: 'Audio paused in ScreenRelay',
+  LAYOUT: 'Use one display or two in Extend mode',
+  WINDOW: 'Could not verify the selected window',
+  CHECKING: 'Checking the display and connection',
+  DETACHED: 'Waiting for the selected tab to attach to a window'
+});
 let current = null;
 let documents = Promise.resolve();
 
@@ -25,15 +38,16 @@ function validLayout(displays) {
     displays.filter(d => d.isPrimary).length === 1 &&
     (displays.length === 1 || intersection(displays[0].bounds, displays[1].bounds) === 0);
 }
-function matchesDisplay(tab, win, displays, role) {
+function blockedBy(tab, win, displays, role) {
   // active is per-window. Focus may be in a game on a different monitor.
-  if (!tab || !tab.active || tab.discarded || tab.frozen || tab.status === 'loading' ||
-      !win || win.id !== tab.windowId || !Number.isInteger(win.id) ||
-      !['normal', 'maximized', 'fullscreen'].includes(win.state) ||
-      !validBounds(win) || !validLayout(displays) ||
-      !['PRIMARY', 'SECONDARY'].includes(role)) return false;
+  if (!win || win.id !== tab.windowId || !Number.isInteger(win.id)) return 'WINDOW';
+  if (win.state === 'minimized') return 'MINIMIZED';
+  if (tab.frozen || !['normal', 'maximized', 'fullscreen'].includes(win.state) ||
+      !validBounds(win)) return 'WINDOW';
+  if (!validLayout(displays) || !['PRIMARY', 'SECONDARY'].includes(role)) return 'LAYOUT';
   const target = displays.find(d => d.isPrimary === (role === 'PRIMARY'));
-  return !!target && intersection(win, target.bounds) > win.width * win.height / 2;
+  if (!target) return 'LAYOUT';
+  return intersection(win, target.bounds) > win.width * win.height / 2 ? '' : 'MOVED';
 }
 
 let lastBadge = '';
@@ -60,15 +74,34 @@ async function closeDocument() {
   const found = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
   if (found.length) await chrome.offscreen.closeDocument();
 }
-function stop(s, error = '') {
+function stop(s, error = '', reportFailure = false) {
   if (!s || current !== s) return;
   current = null;
   clearInterval(s.timer);
   try { s.audio?.disconnect(); } catch {}
-  try { s.native?.postMessage('MUTE'); } catch {}
-  try { s.native?.disconnect(); } catch {}
+  // Give the host a chance to acknowledge the final error before its pipe
+  // closes. No audio can be sent after current has been cleared.
+  if (reportFailure && s.reasons) {
+    let remaining = s.pending.length + 1;
+    const close = () => { try { s.native.disconnect(); } catch {} };
+    const limit = setTimeout(close, 600);
+    s.native.onDisconnect.addListener(() => clearTimeout(limit));
+    s.native.onMessage.addListener(() => {
+      if (--remaining === 0) { clearTimeout(limit); close(); }
+    });
+    try { s.native.postMessage('MUTE:ERROR'); }
+    catch { clearTimeout(limit); close(); }
+  } else {
+    try { s.native?.postMessage('MUTE'); } catch {}
+    try { s.native?.disconnect(); } catch {}
+  }
   documentTask(closeDocument);
   badge(error ? 'ERR' : '', error || IDLE);
+}
+function captureError(s, message) {
+  if (current !== s) return;
+  if (!s.role && s.pending?.length) s.startFailure = message; // Capability check still in flight.
+  else stop(s, message, true);
 }
 function hostError(s) {
   stop(s, 'Connection lost. Select “One Chrome tab” in ScreenRelay and try again');
@@ -83,25 +116,38 @@ function send(s, payload, kind = payload) {
 }
 function toAudio(s, message) {
   try { s.audio.postMessage(message); }
-  catch { stop(s, 'Tab capture ended. Click to retry'); }
+  catch { captureError(s, 'Tab capture ended. Click to retry'); }
 }
-function mute(s, reason) {
+function mute(s, code) {
   if (current !== s) return;
-  if (s.epoch) {
+  const live = !!s.epoch;
+  if (live) {
     s.epoch = 0;
     toAudio(s, { type: 'ROUTE', epoch: 0 });
-    send(s, 'MUTE');
   }
-  if (current === s) badge('WAIT', reason);
+  if (!Object.hasOwn(waitMessages, code)) code = 'WINDOW';
+  if (s.reasons && s.lastMute !== code && (live || code !== 'CHECKING')) {
+    s.lastMute = code;
+    send(s, 'MUTE:' + code, 'MUTE');
+  } else if (live) send(s, 'MUTE');
+  if (current === s) badge('WAIT', waitMessages[code]);
 }
 
 function hostReply(s, role) {
   if (current !== s) return;
   const request = s.pending.shift();
+  if (request?.kind === 'PROBE' && ['+PRIMARY', '+SECONDARY', '+PAUSED'].includes(role)) {
+    s.reasons = true;
+    role = role.slice(1);
+  }
   if (!request || !['PRIMARY', 'SECONDARY', 'PAUSED', 'STOP'].includes(role)) return hostError(s);
   if (request.kind === 'PCM') s.inFlight--;
   if (role === 'STOP') return stop(s, request.kind === 'HELLO'
     ? 'Select “One Chrome tab” in ScreenRelay and click “Open LIVE” first' : '');
+  // Once per connection. Older hosts reply with a plain role on the second
+  // HELLO, in which case every mute remains a legacy four-byte control.
+  if (request.kind === 'HELLO') return send(s, 'HELLO', 'PROBE');
+  if (s.startFailure) return stop(s, s.startFailure, true);
   // A backlog of old responses must not grant fresh permission.
   s.confirmed = request.at;
   if (s.role !== role) {
@@ -112,7 +158,7 @@ function hostReply(s, role) {
 function receive(s, msg) {
   if (current !== s) return;
   if (msg.type === 'END') return stop(s);
-  if (msg.type === 'ERROR') return stop(s, 'Could not capture audio. Try again on a regular web page');
+  if (msg.type === 'ERROR') return captureError(s, 'Could not capture audio. Try again on a regular web page');
   if (msg.type === 'READY') {
     s.ready = true;
     return invalidate(s);
@@ -122,14 +168,14 @@ function receive(s, msg) {
   if (current !== s || !s.epoch || msg.epoch !== s.epoch) return;
   const now = performance.now();
   if (now - s.checked > FRESH || now - s.confirmed > FRESH)
-    return mute(s, 'Checking the display and connection');
+    return mute(s, 'CHECKING');
   if (s.inFlight >= MAX_AUDIO || Math.abs(Date.now() - msg.time) > 160) return;
   if (typeof msg.data === 'string' && msg.data.length === 4704) send(s, msg.data, 'PCM');
 }
 
 async function check(s) {
   if (current !== s || !s.ready || !s.role || s.role === 'PAUSED' || s.detached) return;
-  if (s.loading) return mute(s, 'Waiting for the selected tab to load');
+  if (s.loading) return mute(s, 'LOADING');
   if (s.checking) { s.repeat = true; return; }
   s.checking = true;
   const version = s.version;
@@ -139,26 +185,28 @@ async function check(s) {
     if (current !== s || version !== s.version) return;
     if (tab.id !== s.id || tab.discarded) return stop(s);
     s.windowId = tab.windowId;
-    if (!tab.active) return mute(s, 'Another tab is active in this window');
-    if (tab.status === 'loading') return mute(s, 'Waiting for the selected tab to load');
+    if (!tab.active) return mute(s, 'INACTIVE');
+    if (tab.status === 'loading') return mute(s, 'LOADING');
     const [win, displays] = await Promise.all([
       chrome.windows.get(tab.windowId), chrome.system.display.getInfo()
     ]);
     if (current !== s || version !== s.version) return;
-    if (!validLayout(displays)) return mute(s, 'Use one display or two in Extend mode');
-    if (!matchesDisplay(tab, win, displays, s.role))
-      return mute(s, 'Show the tab’s window on the selected display');
+    const blocked = blockedBy(tab, win, displays, s.role);
+    if (blocked) return mute(s, blocked);
     const now = performance.now();
     if (now - started > FRESH || now - s.confirmed > FRESH)
-      return mute(s, 'Checking the display and connection');
+      return mute(s, 'CHECKING');
     s.checked = started;
     if (!s.epoch) {
+      // Remove the previous diagnostic even if the page is currently silent.
+      if (s.lastMute) { s.lastMute = ''; send(s, 'MUTE'); }
+      if (current !== s) return;
       s.epoch = ++s.serial;
       toAudio(s, { type: 'ROUTE', epoch: s.epoch });
     }
     if (current === s) badge('LIVE', 'Sharing audio from the selected tab');
   } catch {
-    if (current === s && version === s.version) mute(s, 'Could not locate the window');
+    if (current === s && version === s.version) mute(s, 'WINDOW');
   } finally {
     s.checking = false;
     if (s.repeat && current === s) { s.repeat = false; void check(s); }
@@ -168,16 +216,17 @@ async function check(s) {
 function invalidate(s) {
   if (current !== s) return;
   s.version++;
-  mute(s, s.role === 'PAUSED' ? 'Audio muted in ScreenRelay' : 'Checking the tab’s location');
+  mute(s, s.role === 'PAUSED' ? 'PAUSED' : s.detached ? 'DETACHED' :
+    s.loading ? 'LOADING' : 'CHECKING');
   void check(s);
 }
 function poll(s) {
   if (current !== s) return;
   const now = performance.now();
   if (s.pending.length && now - s.pending[0].at > 2500) return hostError(s);
-  if (!s.ready && now - s.begin > 8000) return stop(s, 'Tab timed out. Click to retry');
+  if (!s.ready && now - s.begin > 8000) return stop(s, 'Tab timed out. Click to retry', true);
   if (s.epoch && (now - s.checked > FRESH || now - s.confirmed > FRESH))
-    mute(s, 'Checking the display and connection');
+    mute(s, 'CHECKING');
   if (s.role && !s.pending.some(p => p.kind === 'POLL')) send(s, 'POLL');
   void check(s);
 }
@@ -219,11 +268,11 @@ async function start(tab) {
     port.onMessage.addListener(msg => receive(s, msg));
     port.onDisconnect.addListener(() => {
       void chrome.runtime.lastError;
-      if (current === s) stop(s, 'Capture ended. Click to retry');
+      if (current === s) captureError(s, 'Capture ended. Click to retry');
     });
     toAudio(s, { type: 'START', streamId });
   } catch {
-    stop(s, 'Could not connect. Select “One Chrome tab” in ScreenRelay and try again on a regular web page');
+    captureError(s, 'Could not connect. Select “One Chrome tab” in ScreenRelay and try again on a regular web page');
   }
 }
 

@@ -140,6 +140,11 @@ LiveTray::Command LiveTray::menu(POINT pt,bool muted){
     AppendMenuW(m,MF_STRING,Audio,muted?L"Unmute stream audio":L"Mute stream audio");
     AppendMenuW(m,MF_STRING,Alternate,atEdge()?L"Use standard tray mode":L"Move off-screen");
     AppendMenuW(m,MF_SEPARATOR,0,nullptr);
+    AppendMenuW(m,MF_STRING,Movie,L"Movie preset");
+    AppendMenuW(m,MF_STRING,Game,L"Game preset");
+    AppendMenuW(m,MF_STRING,Diagnose,L"Why no audio?");
+    AppendMenuW(m,MF_STRING,Scan,L"Scan now");
+    AppendMenuW(m,MF_SEPARATOR,0,nullptr);
     AppendMenuW(m,MF_STRING,Stop,L"Stop sharing");
     AppendMenuW(m,MF_STRING,Exit,L"Exit ScreenRelay");
     HWND owner=panel;

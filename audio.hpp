@@ -24,6 +24,7 @@ public:
     int live() const;
     std::wstring error() const;
     bool failed() const;
+    bool outputReady() const;
 private:
     struct State;
     State* s;

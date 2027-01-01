@@ -234,7 +234,7 @@ struct Audio::State {
     static constexpr ULONGLONG tabTimeout = 250;
     relaymix::Queue pcm;
     bool tabOnly = false, receiving = false, resetPending = false;
-    std::atomic<bool> quitting{false}, fatal{false};
+    std::atomic<bool> quitting{false}, fatal{false}, opened{false};
     std::atomic<int> level{0}, active{0};
 
     void silenceTab() {
@@ -249,6 +249,7 @@ struct Audio::State {
     void fail(const wchar_t* msg, HRESULT hr) {
         Lock guard(lock);
         issue = describe(msg, hr);
+        opened = false;
         fatal = true;
         active = level = 0;
     }
@@ -331,7 +332,7 @@ struct Audio::State {
                     if (pair.second.capture.p) pair.second.queue.sumInto(sum, frames);
             });
             if (FAILED(hr)) return fail(L"Audio output disconnected", hr);
-            if (hr == S_OK) lastWrite = now;
+            if (hr == S_OK) {lastWrite = now; opened = true;}
             if (now > lastWrite + 2000) return fail(L"Audio output is not responding", HRESULT_FROM_WIN32(ERROR_TIMEOUT));
         }
     }
@@ -404,8 +405,10 @@ void Audio::stop() {
     s->issue.clear();
     s->level = s->active = 0;
     s->fatal = false;
+    s->opened = false;
 }
 int Audio::peak() const { return s->level; }
 int Audio::live() const { return s->active; }
 std::wstring Audio::error() const { Lock guard(s->lock); return s->issue; }
 bool Audio::failed() const { return s->fatal; }
+bool Audio::outputReady() const { return s->opened && !s->fatal; }

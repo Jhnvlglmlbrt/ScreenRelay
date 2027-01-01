@@ -130,6 +130,110 @@ void testDescendants() {
     CHECK(route(s, w, self) == launcher);
 }
 
+void testGameNames() {
+    CHECK(gameName(L"  R5APEX.EXE  ") == L"r5apex.exe");
+    CHECK(gameName(L"\tDeadlock ") == L"deadlock.exe");
+    CHECK(gameName(L"Half Life 2") == L"half life 2.exe");
+    CHECK(gameName(L"Game-Win64_Shipping") == L"game-win64_shipping.exe");
+    CHECK(gameName(L"game.v2.exe") == L"game.v2.exe");
+    CHECK(gameName(Name(251,L'a')).size() == 255);
+    CHECK(gameName(Name(252,L'a')).empty());
+    CHECK(gameName(Name(L"game\0other",10)).empty());
+    for (auto input : {L"", L" \t", L".exe", L".", L"..", L"...", L"---",
+                       L"game.exe.exe", L"game .exe", L"game.dll", L"game.exe app.exe",
+                       L"game,app", L"game;app", L"game|app", L"game\napp", L"game.exe\r\n",
+                       L"C:\\Games\\game.exe", L"folder/game", L"*.exe", L"ga?e", L"\"game\"",
+                       L"unknown", L"UNKNOWN.EXE", L"неизвестно", L"None", L"nul", L"com1",
+                       L"Discord", L"DiscordCanary.EXE", L"LegCord", L"explorer", L"screenrelay",
+                       L"chrome.exe", L"Firefox", L"Browser", L"Opera", L"operaGX", L"Brave",
+                       L"chromium", L"msedge", L"msedgewebview2.exe", L"Vivaldi", L"zen.exe"})
+        CHECK(gameName(input).empty());
+}
+
+void testGameRouting() {
+    Snapshot s;
+    s.procs = {{10, {0, L"steam.exe"}}, {11, {10, L"R5Apex.exe"}},
+               {12, {10, L"other.exe"}}, {20, {0, L"chrome.exe"}},
+               {21, {20, L"chrome.exe"}}, {30, {0, L"discord.exe"}},
+               {40, {0, L"music.exe"}}, {self, {0, L"screenrelay.exe"}}};
+    s.playing = {10, 11, 12, 21, 30, 40, self};
+    std::vector<Window> w{{10, target}, {11, target}, {12, target}, {20, target},
+                          {30, target}, {40, other}, {self, target}};
+    const Name game=L"r5apex.exe";
+    const Plan only{{11}, {game}, {}}, mixed{{}, {}, {game}};
+    CHECK(routeGame(s, w, self, game) == Plan{});
+    s.ok = true;
+    CHECK(routeGame(s, w, self, L" R5apex ") == only);
+    CHECK(routeGame(s, {}, self, game) == Plan{});
+    for (auto bad : {L"", L"r5apex,other", L"r5apex*", L"apex", L"missing.exe",
+                     L"Discord", L"chrome.exe", L"screenrelay", L"*.exe"})
+        CHECK(routeGame(s, w, self, bad) == Plan{});
+    s.playing.erase(11);
+    CHECK(routeGame(s, w, self, game) == Plan{});
+    s.playing.insert(11);
+    for (auto loc : {other, hidden}) {
+        w[1].location = loc;
+        CHECK(routeGame(s, w, self, game) == Plan{});
+        w.push_back({11, target});
+        CHECK(routeGame(s, w, self, game) == mixed);
+        w.pop_back();
+    }
+    w[1].location = target;
+    w.push_back({11, target});
+    CHECK(routeGame(s, w, self, game) == only);
+    s.procs[13] = {10, game};
+    w.push_back({13, target}); // Same launcher, different game instances.
+    CHECK(routeGame(s, w, self, game) == mixed);
+    w.back().location = other;
+    CHECK(routeGame(s, w, self, game) == mixed);
+    w.pop_back();
+    s.playing.insert(13);
+    CHECK(routeGame(s, w, self, game) == mixed);
+    s.playing.erase(13);
+    CHECK(routeGame(s, w, self, game) == only);
+}
+
+void testGameTrees() {
+    const Name game=L"game.exe";
+    const Plan root{{100}, {game}, {}}, siblings{{101, 103}, {game}, {}},
+               mixed{{}, {}, {game}};
+    Snapshot s;
+    s.ok=true;
+    s.procs={{100, {0, game}}, {101, {100, game}}, {102, {101, game}},
+             {103, {100, game}}, {self, {0, L"renamed.exe"}}};
+    s.playing={100, 101, 102, 103};
+    std::vector<Window> w{{100, target}, {101, target}};
+    CHECK(routeGame(s, w, self, game) == root);
+    s.playing.erase(100);
+    CHECK(routeGame(s, w, self, game) == siblings);
+    w[1].location=hidden;
+    CHECK(routeGame(s, w, self, game) == mixed);
+    w[1].location=target;
+    for (auto foreign : {L"chrome.exe", L"discord.exe", L"music.exe", L"helper.exe", L""}) {
+        s.procs[150]={102, foreign};
+        CHECK(routeGame(s, w, self, game) == mixed); // Even a silent descendant.
+        s.playing.insert(150);
+        CHECK(routeGame(s, w, self, game) == mixed);
+        s.playing.erase(150);
+    }
+    s.procs[150].parent=100; // Neither captured sibling owns this process.
+    CHECK(routeGame(s, w, self, game) == siblings);
+    s.playing.insert(100);
+    CHECK(routeGame(s, w, self, game) == mixed);
+    s.procs.erase(150);
+    s.procs[100].parent=self;
+    CHECK(routeGame(s, w, self, game) == mixed);
+    s.procs[100].parent=0;
+    s.procs[self].parent=102;
+    CHECK(routeGame(s, w, self, game) == mixed);
+    s.procs[self].parent=0;
+    s.procs[100].parent=102; // Stale cyclic ancestry.
+    CHECK(routeGame(s, w, self, game) == mixed);
+    s.procs[100].parent=0;
+    s.procs[101].name=L"launcher.exe"; // An unrelated image splits the family.
+    CHECK(routeGame(s, w, self, game) == mixed);
+}
+
 void testMixer() {
     using namespace relaymix;
     std::vector<Sample> x(16000), y(16000);
@@ -201,6 +305,9 @@ int main() {
     testRouting();
     testWindowsAndTrees();
     testDescendants();
+    testGameNames();
+    testGameRouting();
+    testGameTrees();
     testMixer();
     testQueue();
     std::cout << "Routing and mixer tests passed.\n";

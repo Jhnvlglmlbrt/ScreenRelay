@@ -106,6 +106,8 @@ std::vector<Output> outputs() {
         if (SUCCEEDED(e->GetDefaultAudioEndpoint(eRender,type,d.GetAddressOf())))
             standard.insert(identifier(d.Get()));
     }
+    // With no identifiable default we cannot safely classify a spare port.
+    if(standard.empty())return {};
     for (UINT i=0;i<count;++i) {
         ComPtr<IMMDevice> d;
         if (FAILED(list->Item(i,d.GetAddressOf()))) continue;
@@ -158,4 +160,18 @@ std::shared_ptr<const Snapshot> Tracker::latest() {
     std::lock_guard<std::mutex> guard(lock);
     if (GetTickCount64()-updated>1250) return {};
     return copy;
+}
+
+std::set<relay::Name> gameChoices(HMONITOR target) {
+    relay::Snapshot s;
+    std::set<relay::Name> found;
+    if(!processes(s))return found;
+    for(const auto& w:windowsOn(target)){
+        if(w.location!=relay::Location::target)continue;
+        const auto it=s.procs.find(w.pid);
+        if(it==s.procs.end())continue;
+        const auto name=relay::gameName(it->second.name);
+        if(!name.empty())found.insert(name);
+    }
+    return found;
 }

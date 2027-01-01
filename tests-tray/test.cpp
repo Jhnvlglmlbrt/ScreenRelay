@@ -143,9 +143,9 @@ void commands(){
         assert(action==(command<=T::Exit?T::Command(command):T::Nothing));
         assert(s.popup.x==-480 && s.popup.y==-190 && s.defaultItem==T::Open);
         assert(s.menuDestroys==s.menuOpens);
-        assert(s.commands==std::vector<UINT>({T::Open,T::Settings,T::Audio,T::Alternate,0,T::Stop,T::Exit}));
+        assert(s.commands==std::vector<UINT>({T::Open,T::Settings,T::Audio,T::Alternate,0,T::Movie,T::Game,T::Diagnose,T::Scan,0,T::Stop,T::Exit}));
         assert(s.labels==std::vector<std::wstring>({L"Show LIVE",L"Settings",L"Mute stream audio",
-            L"Move off-screen",L"",L"Stop sharing",L"Exit ScreenRelay"}));
+            L"Move off-screen",L"",L"Movie preset",L"Game preset",L"Why no audio?",L"Scan now",L"",L"Stop sharing",L"Exit ScreenRelay"}));
     }
     s.choice=T::Audio;
     assert(t.callback(pack(-1,-1),pack(WM_CONTEXTMENU,1),true)==T::Audio);
