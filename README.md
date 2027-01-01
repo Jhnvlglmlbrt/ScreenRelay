@@ -4,6 +4,8 @@ Share your entire second display in Discord while your friends hear just **one C
 
 **Windows 11 x64** · **Portable EXE** · **No virtual audio driver** · **No administrator access**
 
+**[Download ScreenRelay.exe](https://github.com/Jhnvlglmlbrt/ScreenRelay/releases/latest/download/ScreenRelay.exe)** · [Release notes and checksum](https://github.com/Jhnvlglmlbrt/ScreenRelay/releases/latest)
+
 [Setup](#first-time-setup) · [Start a stream](#start-a-stream) · [Troubleshooting](#troubleshooting) · [Build from source](#build-from-source)
 
 > In Discord, share the **ScreenRelay LIVE** application with sound enabled. Sharing a monitor directly bypasses ScreenRelay’s audio filter.
@@ -25,7 +27,7 @@ Everyone sees the **whole selected display**, including other windows and notifi
 
 Use the Discord desktop app, Chrome 116 or later and **two active displays**. Press **Win + P** and choose **Extend**. Keep your headphones selected as the Windows default.
 
-Save `ScreenRelay.exe` in a permanent folder and open it. This portable build is unsigned. Set the following options in **Settings**.
+Save [ScreenRelay.exe](https://github.com/Jhnvlglmlbrt/ScreenRelay/releases/latest/download/ScreenRelay.exe) in a permanent folder and open it. This portable build is unsigned. Set the following options in **Settings**.
 
 | Setting | Choose |
 | --- | --- |
@@ -33,9 +35,9 @@ Save `ScreenRelay.exe` in a permanent folder and open it. This portable build is
 | **Spare audio output** | An unused, active HDMI or DisplayPort playback device |
 | **Audio source** | **One Chrome tab** for your existing browser profile |
 
-![ScreenRelay settings with the TV selected, a spare monitor audio output and One Chrome tab](docs/images/settings.svg)
+![ScreenRelay settings with the TV selected, a spare monitor audio output and One Chrome tab](docs/images/settings.png)
 
-*Settings preview with example devices. Your Windows device names will differ.*
+*Windows screenshot from the documentation build. Your display and audio device names will differ.*
 
 ScreenRelay plays a second copy of the selected sound so Discord can capture it as application audio. The spare device can belong to a different display. It can even be a monitor without speakers if Windows lists an active audio endpoint. If it has speakers, turn them down on the device itself. **Keep ScreenRelay unmuted in Windows.** Selecting your headphones for both copies can cause echo.
 
@@ -46,9 +48,9 @@ ScreenRelay plays a second copy of the selected sound so Discord can capture it 
 3. Click **Load unpacked**, paste the copied folder path and click **Select Folder**. The folder picker can look empty because it shows folders only. The folder is `%LOCALAPPDATA%\ScreenRelay\ChromeTab`.
 4. Pin **ScreenRelay — Tab Audio** in Chrome to see its status. Check **Ctrl + Shift + Y** at `chrome://extensions/shortcuts` if another extension uses it.
 
-![Chrome connection dialog showing the local folder and Connect button](docs/images/extension.svg)
+![Chrome connection dialog showing the local folder and Connect button](docs/images/extension.png)
 
-*Connection preview. The extension is bundled in the EXE.*
+*ScreenRelay shows the local installation path before you connect. The screenshot uses a placeholder for your Windows profile.*
 
 **Already have the extension?** Close the old ScreenRelay app, open the new EXE and use **Extension… → Connect**. In `chrome://extensions`, click **Reload** on the existing extension card. Your movie can stay open.
 
@@ -80,7 +82,7 @@ Mute your Discord microphone for a quick test with a friend. Play a game on the 
 
 | Symptom | What to check |
 | --- | --- |
-| **WAIT** or a flat meter | Start LIVE, activate the selected tab and move its window fully onto the shared display. Check **Mute stream audio**. |
+| **WAIT** or a flat meter | Start LIVE, activate the selected tab and move its window fully onto the shared display. Click **Unmute stream audio** if shown. |
 | **ERR** or no shortcut response | Reconnect the extension, reload its card in Chrome and check the shortcut. Use a regular video page. |
 | Meter moves but viewers hear nothing | Enable sound for the LIVE application stream. Check the spare output and Windows volume mixer. |
 | Friends hear other apps | Stop sharing. Check the Discord source, the **One Chrome tab** mode and your microphone. |
