@@ -1,0 +1,13 @@
+/build/
+/.codex/
+/.vscode/
+/.idea/
+*.exe
+*.obj
+*.res
+*.o
+*.pdb
+*.lib
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,36 @@
+101 ICON "app.ico"
+1 24 "app.manifest"
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904b0"
+  BEGIN
+   VALUE "FileDescription", "ScreenRelay - Display and app audio for Discord"
+   VALUE "FileVersion", "1.0.0"
+   VALUE "InternalName", "ScreenRelay"
+   VALUE "OriginalFilename", "ScreenRelay.exe"
+   VALUE "ProductName", "ScreenRelay"
+   VALUE "ProductVersion", "1.0.0"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x409, 1200
+ END
+END
+201 RCDATA "extension/manifest.json"
+202 RCDATA "extension/worker.js"
+203 RCDATA "extension/offscreen.html"
+204 RCDATA "extension/offscreen.js"
+205 RCDATA "extension/worklet.js"
+206 RCDATA "extension/icon16.png"
+207 RCDATA "extension/icon32.png"
+208 RCDATA "extension/icon48.png"
+209 RCDATA "extension/icon128.png"

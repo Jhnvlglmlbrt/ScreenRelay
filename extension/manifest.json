@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "ScreenRelay — Tab Audio",
+  "description": "Send audio from one Chrome tab to ScreenRelay while it is active on the selected display.",
+  "version": "0.4.1",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAm34yF6IourgWb5zUY665GZBtlSbmYFHQrRTuIJj9Zd1ru7R7DaY0EeGmKTafKjyJPw0sB5UXvfJwyJdGsagVJ6YQgSy0SFdnpVTn2C5CbfvtHGH9Jz2GLyWKEYLppXAXEsJagQkAfCAbUUMo2DVvkIY3Y3pDd8grS6pCCo3Bte+S+ehhIsJ7nWr6KmYsy8hcIMVlIAffQV6O8plvW25xkwikY+EOG1A/TKhJezGJBk9oM136YClH5ubfg4hH9Uysczi38XGXMbeuOHM0EeqZT1yjSlb7L3gs9BDXuVykYtmTJOWFiv2VQgLiau0THVH1n6RG894GffCeFelssenAawIDAQAB",
+  "permissions": [
+    "activeTab",
+    "tabCapture",
+    "offscreen",
+    "nativeMessaging",
+    "system.display"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": { "default": "Ctrl+Shift+Y" }
+    }
+  },
+  "action": {
+    "default_title": "ScreenRelay — Share this tab’s audio (Ctrl+Shift+Y)",
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'none'; base-uri 'none'"
+  },
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}

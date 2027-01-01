@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="646" height="699" viewBox="0 0 646 699" font-family="Segoe UI, Open Sans, Arial, sans-serif" role="img" aria-labelledby="name description">
+<title id="name">ScreenRelay   •   Settings</title>
+<desc id="description">Vector preview of the ScreenRelay settings with example display and audio devices. The Chrome extension has not yet been connected.</desc>
+<defs>
+<g id="appMark"><rect x="3" y="3" width="250" height="250" rx="57" fill="#152339"/>
+  <rect x="37" y="49" width="182" height="131" rx="19" fill="none" stroke="#f7fcff" stroke-width="15"/>
+  <path d="M92 207h72m-36-26v24" fill="none" stroke="#f7fcff" stroke-width="15" stroke-linecap="round"/>
+  <path d="M75 110v12m26-25v38m27-54v70m27-54v38m26-25v12" fill="none" stroke="#58e1bd" stroke-width="15" stroke-linecap="round"/></g>
+<clipPath id="window"><rect x="0.5" y="0.5" width="645" height="698" rx="8" fill="#fff"/></clipPath>
+</defs>
+<g clip-path="url(#window)">
+<rect x="0" y="0" width="646" height="699" rx="0" fill="#fff"/>
+<use xlink:href="#appMark" transform="translate(9 8) scale(0.0625)"/>
+<text x="31" y="20.5" font-size="12" font-weight="400" fill="#171717" text-anchor="start" xml:space="preserve">ScreenRelay   •   Settings</text>
+<path d="M617.5 11.5l9 9m-9 0 9-9" stroke="#171717" fill="none" stroke-width="1.1"/>
+<path d="M525 16.5h11" stroke="#171717"/>
+<rect x="571.5" y="11.5" width="9" height="9" rx="0" fill="none" stroke="#a6a6a6" stroke-width="1"/>
+<g transform="translate(1 32)">
+<rect x="0" y="0" width="644" height="666" rx="0" fill="#f3f6fa"/>
+<rect x="0" y="0" width="644" height="72" rx="0" fill="#152339"/>
+<use xlink:href="#appMark" transform="translate(17 9) scale(0.2109375)"/>
+<text id="label1" x="78" y="33.5" font-size="24" font-weight="600" fill="#ffffff" text-anchor="start" xml:space="preserve">ScreenRelay</text>
+<text id="label2" x="79" y="56" font-size="14" font-weight="400" fill="#c0d0e2" text-anchor="start" xml:space="preserve">Display sharing for Discord</text>
+<text id="label3" x="619" y="40.5" font-size="16" font-weight="600" fill="#ffffff" text-anchor="end" xml:space="preserve">Ready</text>
+<rect x="21" y="83" width="602" height="301" rx="8" fill="#ffffff"/>
+<text id="label4" x="36" y="105.5" font-size="16" font-weight="600" fill="#152339" text-anchor="start" xml:space="preserve">Display to share</text>
+<text id="label5" x="36" y="175.5" font-size="16" font-weight="600" fill="#152339" text-anchor="start" xml:space="preserve">Spare audio output</text>
+<text id="label6" x="36" y="237" font-size="14" font-weight="400" fill="#546579" text-anchor="start" xml:space="preserve">Keep your headphones as the Windows default. Choose an unused output here.</text>
+<text id="label7" x="36" y="261.5" font-size="16" font-weight="600" fill="#152339" text-anchor="start" xml:space="preserve">Audio source</text>
+<text id="label8" x="36" y="329.5" font-size="16" font-weight="600" fill="#152339" text-anchor="start" xml:space="preserve">Connect the extension to your usual Chrome profile.</text>
+<rect x="21" y="397" width="602" height="106" rx="8" fill="#ffffff"/>
+<text id="label9" x="36" y="421.5" font-size="16" font-weight="600" fill="#152339" text-anchor="start" xml:space="preserve">Stream audio</text>
+<rect x="257" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="268" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="279" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="290" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="301" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="312" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="323" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="334" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="345" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="356" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="367" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="378" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="389" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="400" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="411" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="422" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="433" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="444" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="455" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="466" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="477" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="488" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="499" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="510" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="521" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="532" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="543" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="554" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="565" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="576" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="587" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<rect x="598" y="412" width="8" height="11" rx="1.5" fill="#dde6ee"/>
+<text id="label10" x="36" y="452" font-size="16" font-weight="400" fill="#254cb0" text-anchor="start" xml:space="preserve">The Chrome extension is built into ScreenRelay.</text>
+<text id="label11" x="36" y="483" font-size="14" font-weight="400" fill="#546579" text-anchor="start" xml:space="preserve">Keep your Chrome profile and Windows audio settings as they are.</text>
+<text id="label12" x="25" y="533.5" font-size="16" font-weight="600" fill="#152339" text-anchor="start" xml:space="preserve">Discord   →   Share Your Screen   →   Applications   →   ScreenRelay LIVE</text>
+<text id="label13" x="25" y="562.5" font-size="14" font-weight="400" fill="#546579" text-anchor="start" xml:space="preserve">Start sharing LIVE in Discord before minimizing it.</text>
+<rect x="36.5" y="117.5" width="449" height="29" rx="3" fill="#f7f7f7" stroke="#a2a3a6" stroke-width="1"/>
+<text id="label14" x="42" y="137.5" font-size="16" font-weight="400" fill="#151515" text-anchor="start" xml:space="preserve">Display 2   ·   Living Room TV   ·   1920 × 1080</text>
+<path d="M468 130l4 4 4-4" fill="none" stroke="#262626" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.25"/>
+<rect x="36.5" y="188.5" width="571" height="29" rx="3" fill="#f7f7f7" stroke="#a2a3a6" stroke-width="1"/>
+<text id="label15" x="42" y="208.5" font-size="16" font-weight="400" fill="#151515" text-anchor="start" xml:space="preserve">Monitor (NVIDIA High Definition Audio)</text>
+<path d="M590 201l4 4 4-4" fill="none" stroke="#262626" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.25"/>
+<rect x="36.5" y="270.5" width="374" height="29" rx="3" fill="#f7f7f7" stroke="#a2a3a6" stroke-width="1"/>
+<text id="label16" x="42" y="290.5" font-size="16" font-weight="400" fill="#151515" text-anchor="start" xml:space="preserve">One Chrome tab</text>
+<path d="M393 283l4 4 4-4" fill="none" stroke="#262626" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.25"/>
+<rect x="496" y="114" width="112" height="32" rx="6" fill="#dde7f2"/>
+<text id="label17" x="552" y="135" font-size="14" font-weight="400" fill="#152339" text-anchor="middle" xml:space="preserve">Refresh</text>
+<rect x="421" y="268" width="187" height="36" rx="6" fill="#adefda"/>
+<text id="label18" x="514.5" y="291.5" font-size="16" font-weight="600" fill="#152339" text-anchor="middle" xml:space="preserve">Extension…</text>
+<rect x="36" y="350" width="13" height="13" rx="2" fill="#0067c0"/>
+<path d="M39 356.5l2.4 2.4 4.7-5" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text id="label19" x="54" y="361.5" font-size="14" font-weight="400" fill="#171717" text-anchor="start" xml:space="preserve">Open LIVE automatically next time</text>
+<rect x="465" y="541" width="155" height="35" rx="6" fill="#e8edf2"/>
+<text id="label20" x="542.5" y="564" font-size="16" font-weight="600" fill="#828e9b" text-anchor="middle" xml:space="preserve">Move to tray</text>
+<rect x="22" y="593" width="255" height="50" rx="6" fill="#254cb0"/>
+<text id="label21" x="149.5" y="623.5" font-size="16" font-weight="600" fill="#ffffff" text-anchor="middle" xml:space="preserve">Connect Chrome</text>
+<rect x="288" y="593" width="206" height="50" rx="6" fill="#e8edf2"/>
+<text id="label22" x="391" y="623.5" font-size="16" font-weight="600" fill="#828e9b" text-anchor="middle" xml:space="preserve">Mute stream audio</text>
+<rect x="505" y="593" width="117" height="50" rx="6" fill="#dde7f2"/>
+<text id="label23" x="563.5" y="623.5" font-size="16" font-weight="600" fill="#152339" text-anchor="middle" xml:space="preserve">Help</text>
+</g>
+</g>
+<rect x="0.5" y="0.5" width="645" height="698" rx="8" fill="none" stroke="#a2a3a6" stroke-width="1"/>
+</svg>
